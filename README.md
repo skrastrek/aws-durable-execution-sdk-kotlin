@@ -1,1 +1,49 @@
 # aws-durable-execution-sdk-kotlin
+Kotlin Multiplatform SDK for [AWS Lambda durable functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html). Targets: `jvm`, `js` (Node.js), `linuxX64`, `linuxArm64`, `macosArm64`.
+
+A durable function checkpoints each operation through the Lambda durable execution API. When the function is invoked again (after a wait, a retry delay or a callback), the SDK replays the checkpointed results instead of running the operations again.
+
+```kotlin
+suspend fun handle(order: Order, context: DurableContext): Receipt {
+    val payment = context.step("charge") { payments.charge(order) }
+    context.wait(1.hours, "cooling-off")
+    val approval = context.waitForCallback<Approval>("approval", timeout = 1.days) { callbackId ->
+        approvals.request(order, callbackId)
+    }
+    return context.step("ship") { shipping.ship(order, payment, approval) }
+}
+```
+
+## Operations
+
+| Operation | |
+|---|---|
+| `step` | Runs a block once and checkpoints its result. Failures are retried as the `RetryStrategy` decides (default: 6 attempts, exponential backoff from 5s to 60s, full jitter). `StepSemantics.AT_MOST_ONCE_PER_RETRY` fails an attempt interrupted before its result was checkpointed instead of running it again. |
+| `wait` | Suspends the execution for a duration. |
+| `runInChildContext` | Runs a block with its own operations. Results over 256 KB are rebuilt on replay instead of checkpointed. |
+| `createCallback` / `DurableCallback.await` | Creates a callback an external system completes with `SendDurableExecutionCallbackSuccess`/`Failure`. |
+| `waitForCallback` | Creates a callback, hands its id to a submitter in a step, and waits for the result. |
+| `invoke` | Invokes another Lambda function and waits for its result. |
+
+Each operation takes a `Serdes` for its result; the overloads without one use kotlinx.serialization (`jsonSerdes<T>()`).
+
+Operations must start in the same order on every invocation, and code that is not deterministic (time, randomness, I/O) belongs in a `step`. Starting a different operation at a position that already has a checkpoint fails the execution with `NonDeterministicExecutionException`.
+
+`context.logger` drops records while replaying, unless the execution runs with `logDuringReplay = true`.
+
+## Running
+
+`runDurableExecution` handles one invocation: it takes the event Lambda sends and returns the response Lambda expects.
+
+```kotlin
+val output: DurableExecutionInvocationOutput =
+    runDurableExecution(event, LambdaDurableExecutionClient.fromEnvironment(), jsonSerdes<Order>(), jsonSerdes<Receipt>(), handler = ::handle)
+```
+
+`LambdaDurableExecutionClient.fromEnvironment()` signs requests with the execution role's credentials from the Lambda environment. Set `AWS_ENDPOINT_URL_LAMBDA` to use another endpoint. The function's role needs `lambda:CheckpointDurableExecution` and `lambda:GetDurableExecutionState`.
+
+With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the Node.js, JVM and Kotlin/Native runtimes.
+
+## Not supported yet
+
+`parallel`, `map`, `waitForCondition`, plugin hooks, and execution results over the 6 MB response limit.

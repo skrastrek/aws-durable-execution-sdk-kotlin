@@ -49,6 +49,21 @@ A result or error too large for Lambda's 6 MB response is checkpointed on the ex
 
 With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the Node.js, JVM and Kotlin/Native runtimes.
 
+## Testing
+
+`io.skrastrek:aws-durable-execution-sdk-kotlin-testing` runs a durable function in memory on every target. `LocalDurableTestRunner.runUntilComplete` applies checkpoints and invokes the handler again until it completes. Waits and retry delays finish straight away, and chained invokes return what `stubInvoke` returns.
+
+```kotlin
+val runner = LocalDurableTestRunner(jsonSerdes<Order>(), jsonSerdes<Receipt>(), handler = ::handle)
+runner.stubInvoke("shipping", jsonSerdes<Order>(), jsonSerdes<Shipment>()) { Shipment(it.id) }
+
+val result = runner.runUntilComplete(order)
+assertEquals(InvocationStatus.SUCCEEDED, result.status)
+assertEquals("\"charged\"", result.operation("charge").result)
+```
+
+`result.operations` lists every checkpointed operation, nested ones included, with its name, type, `result` and `error`. A callback leaves the execution `PENDING`: complete it with `runner.service.completeCallback(callbackId, OperationStatus.SUCCEEDED, payload)` and call `runner.resume()`.
+
 ## Plugins
 
 A `DurableExecutionPlugin` observes an execution, for tracing, metrics or logging. Pass plugins to `runDurableExecution(..., plugins = listOf(...))`. Hooks cover invocations (`onInvocationStart`/`End`), operations (`onOperationStart`/`End`, `onOperationChange` after each checkpoint) and user functions (`onUserFunctionStart`/`End` around step attempts, `waitForCondition` checks and child context blocks). Every hook is optional, and exceptions they throw are ignored.

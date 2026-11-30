@@ -1,5 +1,6 @@
 package io.skrastrek.aws.durable.execution
 
+import io.skrastrek.aws.durable.execution.testing.LocalDurableExecutionService
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -67,7 +68,7 @@ class PluginTest {
     fun stepFiresInvocationOperationAndUserFunctionHooks() =
         runTest {
             val recorder = Recorder()
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
 
             val output =
                 service.invoke(string, string, plugins = listOf(Faulty(), recorder)) { _, context ->
@@ -92,7 +93,7 @@ class PluginTest {
     fun waitCompletedBetweenInvocationsEndsOnceInTheNextInvocation() =
         runTest {
             val recorder = Recorder()
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context -> context.wait(2.seconds, "pause").let { "done" } }
 
             service.invoke(string, string, plugins = listOf(recorder), handler = handler)
@@ -119,7 +120,7 @@ class PluginTest {
     fun retriedStepReplaysItsStartAndEndsOnlyWhenTerminal() =
         runTest {
             val recorder = Recorder()
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val retry = RetryStrategy.exponentialBackoff(maxAttempts = 2, initialDelay = 1.seconds, jitter = Jitter.NONE)
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.step("a") { "a" }
@@ -156,7 +157,7 @@ class PluginTest {
     fun childContextIsAUserFunctionThatStopsIncompleteWhenItWaits() =
         runTest {
             val recorder = Recorder()
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.runInChildContext("child") {
                     step("inner") { "x" }
@@ -198,7 +199,7 @@ class PluginTest {
             val message = "x".repeat(6 * 1024 * 1024)
 
             val output =
-                FakeDurableExecutionService().invoke<String?, String?>(string, string, plugins = listOf(plugin)) { _, _ ->
+                LocalDurableExecutionService().invoke<String?, String?>(string, string, plugins = listOf(plugin)) { _, _ ->
                     error(message)
                 }
 
@@ -212,7 +213,7 @@ class PluginTest {
         runTest {
             val recorder = Recorder()
             val client =
-                object : DurableExecutionClient by FakeDurableExecutionService() {
+                object : DurableExecutionClient by LocalDurableExecutionService() {
                     override suspend fun checkpoint(
                         durableExecutionArn: String,
                         checkpointToken: String,
@@ -222,7 +223,7 @@ class PluginTest {
 
             val failure =
                 runCatching {
-                    runDurableExecution(FakeDurableExecutionService().input(), client, string, string, plugins = listOf(recorder)) {
+                    runDurableExecution(LocalDurableExecutionService().input(), client, string, string, plugins = listOf(recorder)) {
                         _,
                         context,
                         ->

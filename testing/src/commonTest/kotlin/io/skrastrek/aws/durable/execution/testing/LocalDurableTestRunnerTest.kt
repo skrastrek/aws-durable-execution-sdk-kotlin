@@ -1,0 +1,91 @@
+package io.skrastrek.aws.durable.execution.testing
+
+import io.skrastrek.aws.durable.execution.InvocationStatus
+import io.skrastrek.aws.durable.execution.OperationStatus
+import io.skrastrek.aws.durable.execution.OperationType
+import io.skrastrek.aws.durable.execution.WaitStrategy
+import io.skrastrek.aws.durable.execution.jsonSerdes
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
+
+class LocalDurableTestRunnerTest {
+    private val string = jsonSerdes<String>()
+    private val int = jsonSerdes<Int>()
+
+    @Test
+    fun runsUntilCompleteThroughWaitsRetriesAndInvokes() =
+        runTest {
+            val runner =
+                LocalDurableTestRunner(string, string) { name, context ->
+                    val attempts = context.step("flaky", int) { if (attempt < 3) error("attempt $attempt") else attempt }
+                    context.wait(1.hours, "sleep")
+                    val polls =
+                        context.waitForCondition("poll", 0, int, { n, _ -> if (n < 2) 1.seconds else null }) { it + 1 }
+                    val greeting = context.invoke("greeter", name, string, string)
+                    "$greeting $attempts $polls"
+                }
+            runner.stubInvoke("greeter", string, string) { "Hello, $it" }
+
+            val result = runner.runUntilComplete("World")
+
+            assertEquals(InvocationStatus.SUCCEEDED, result.status)
+            assertEquals("Hello, World 3 2", result.result)
+            // 2 retries, 1 wait, 1 condition delay, 1 invoke.
+            assertEquals(6, result.invocations)
+            assertEquals(OperationStatus.SUCCEEDED, result.operation("sleep").status)
+            assertEquals("3", result.operation("flaky").result)
+            assertEquals(OperationType.STEP, result.operation("flaky").type)
+            assertEquals("\"Hello, World\"", result.operations.single { it.type == OperationType.CHAINED_INVOKE }.result)
+        }
+
+    @Test
+    fun failedInvokeStubFailsTheInvoke() =
+        runTest {
+            val runner = LocalDurableTestRunner(string, string) { _, context -> context.invoke("f", "x", string, string) }
+            runner.stubInvoke<String, String>("f", string, string) { throw IllegalStateException("boom") }
+
+            val result = runner.runUntilComplete("")
+
+            assertEquals(InvocationStatus.FAILED, result.status)
+            assertEquals("InvokeException", result.error?.errorType)
+        }
+
+    @Test
+    fun missingInvokeStubThrows() =
+        runTest {
+            val runner = LocalDurableTestRunner(string, string) { _, context -> context.invoke("f", "x", string, string) }
+
+            assertFailsWith<IllegalStateException> { runner.runUntilComplete("") }
+        }
+
+    @Test
+    fun stopsAtAnOpenCallbackUntilTheTestCompletesIt() =
+        runTest {
+            var callbackId = ""
+            val runner =
+                LocalDurableTestRunner(string, string) { _, context ->
+                    context.waitForCallback("approval", string) { callbackId = it }
+                }
+
+            assertEquals(InvocationStatus.PENDING, runner.runUntilComplete("").status)
+
+            runner.service.completeCallback(callbackId, OperationStatus.SUCCEEDED, "\"approved\"")
+            val result = runner.resume()
+
+            assertEquals(InvocationStatus.SUCCEEDED, result.status)
+            assertEquals("approved", result.result)
+        }
+
+    @Test
+    fun readsALargeResultFromTheExecution() =
+        runTest {
+            val large = "x".repeat(6 * 1024 * 1024)
+            val runner = LocalDurableTestRunner(string, string) { _, _ -> large }
+
+            assertEquals(large, runner.runUntilComplete("").result)
+        }
+}

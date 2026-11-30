@@ -1,5 +1,6 @@
 package io.skrastrek.aws.durable.execution
 
+import io.skrastrek.aws.durable.execution.testing.LocalDurableExecutionService
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -12,7 +13,7 @@ class LargeExecutionResultTest {
     @Test
     fun largeResultIsCheckpointedOnTheExecutionOperation() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
 
             val output = service.invoke(string, string) { _, _ -> large }
 
@@ -27,7 +28,7 @@ class LargeExecutionResultTest {
     @Test
     fun largeErrorIsCheckpointedOnTheExecutionOperation() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
 
             val output = service.invoke<String?, String?>(string, string) { _, _ -> throw IllegalStateException(large) }
 
@@ -40,7 +41,7 @@ class LargeExecutionResultTest {
     @Test
     fun resultThatFitsTheResponseIsReturnedDirectly() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
 
             val output = service.invoke(string, string) { _, _ -> "small" }
 

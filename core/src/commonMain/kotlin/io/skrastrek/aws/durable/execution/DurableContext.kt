@@ -219,6 +219,19 @@ class DurableContext internal constructor(
         completion: CompletionConfig = CompletionConfig(),
     ): BatchResult<T> = batch(name, "Parallel", "ParallelBranch", branches, serdes, maxConcurrency, completion)
 
+    /** Runs [block] for each of [items] concurrently, each in its own child context, as [parallel] runs branches. */
+    suspend fun <I, O> map(
+        name: String? = null,
+        items: List<I>,
+        serdes: Serdes<O>,
+        maxConcurrency: Int? = null,
+        completion: CompletionConfig = CompletionConfig(),
+        block: suspend DurableContext.(item: I, index: Int) -> O,
+    ): BatchResult<O> {
+        val iterations = items.mapIndexed<I, suspend DurableContext.() -> O> { i, item -> { block(item, i) } }
+        return batch(name, "Map", "MapIteration", iterations, serdes, maxConcurrency, completion)
+    }
+
     private suspend fun <T> batch(
         name: String?,
         subType: String,

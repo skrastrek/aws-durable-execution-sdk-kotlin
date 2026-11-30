@@ -140,4 +140,28 @@ class BatchTest {
 
             assertEquals("\"FAILURE_TOLERANCE_EXCEEDED [FAILED, FAILED, STARTED]\"", output.result)
         }
+
+    @Test
+    fun mapRunsTheBlockForEachItem() =
+        runTest {
+            val service = FakeDurableExecutionService()
+            val output =
+                service.invoke(string, string) { _, context ->
+                    context
+                        .map("double", listOf(1, 2, 3), maxConcurrency = 2) { item, index -> step("item-$index") { item * 2 } }
+                        .results()
+                        .joinToString()
+                }
+
+            assertEquals("\"2, 4, 6\"", output.result)
+            val map = service.named("double")
+            assertEquals("Map", map.subType)
+            assertEquals(
+                listOf("MapIteration"),
+                service.operations.values
+                    .filter { it.parentId == map.id }
+                    .map { it.subType }
+                    .distinct(),
+            )
+        }
 }

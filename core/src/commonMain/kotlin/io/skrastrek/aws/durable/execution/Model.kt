@@ -1,7 +1,15 @@
 package io.skrastrek.aws.durable.execution
 
+import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlin.math.roundToLong
+import kotlin.time.Instant
 
 // Wire format of the Lambda durable execution API (2025-12-01), field names as in the Lambda service model.
 
@@ -11,6 +19,8 @@ data class DurableExecutionInvocationInput(
     @SerialName("DurableExecutionArn") val durableExecutionArn: String,
     @SerialName("CheckpointToken") val checkpointToken: String,
     @SerialName("InitialExecutionState") val initialExecutionState: ExecutionState = ExecutionState(),
+    /** The operations the service changed since the previous invocation. */
+    @SerialName("UpdatedOperationIds") val updatedOperationIds: List<String> = emptyList(),
 )
 
 /** The response a durable function returns to Lambda. */
@@ -43,7 +53,23 @@ data class Operation(
     @SerialName("StepDetails") val stepDetails: StepDetails? = null,
     @SerialName("CallbackDetails") val callbackDetails: CallbackDetails? = null,
     @SerialName("ChainedInvokeDetails") val chainedInvokeDetails: ChainedInvokeDetails? = null,
+    // ISO-8601 strings on the invocation event (the default Instant serializer); the API client's Json reads its
+    // epoch seconds with EpochSecondsInstantSerializer.
+    @Contextual @SerialName("StartTimestamp") val startTimestamp: Instant? = null,
+    @Contextual @SerialName("EndTimestamp") val endTimestamp: Instant? = null,
 )
+
+/** Timestamps as the Lambda API sends them: epoch seconds, with a fractional part. */
+internal object EpochSecondsInstantSerializer : KSerializer<Instant> {
+    override val descriptor = PrimitiveSerialDescriptor("EpochSecondsInstant", PrimitiveKind.DOUBLE)
+
+    override fun serialize(
+        encoder: Encoder,
+        value: Instant,
+    ) = encoder.encodeDouble(value.toEpochMilliseconds() / 1000.0)
+
+    override fun deserialize(decoder: Decoder): Instant = Instant.fromEpochMilliseconds((decoder.decodeDouble() * 1000).roundToLong())
+}
 
 @Serializable
 enum class OperationType { EXECUTION, CONTEXT, STEP, WAIT, CALLBACK, CHAINED_INVOKE }

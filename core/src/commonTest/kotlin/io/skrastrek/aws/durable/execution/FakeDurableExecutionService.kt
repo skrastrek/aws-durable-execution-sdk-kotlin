@@ -17,19 +17,28 @@ class FakeDurableExecutionService(
     val updates = mutableListOf<OperationUpdate>()
     private var token = 0
 
+    /** The operations [complete] changed since the last invocation. */
+    private val updatedOperationIds = mutableSetOf<String>()
+
     fun input() =
         DurableExecutionInvocationInput(
             "arn:aws:lambda:eu-west-1:123456789012:function:f:\$LATEST/durable-execution/e/1",
             "token-$token",
             ExecutionState(listOf(execution) + operations.values),
+            updatedOperationIds.toList(),
         )
 
     suspend fun <I, O> invoke(
         inputSerdes: Serdes<I>,
         outputSerdes: Serdes<O>,
         logDuringReplay: Boolean = false,
+        plugins: List<DurableExecutionPlugin> = emptyList(),
         handler: suspend (I, DurableContext) -> O,
-    ) = runDurableExecution(input(), this, inputSerdes, outputSerdes, logDuringReplay, handler)
+    ): DurableExecutionInvocationOutput {
+        val input = input()
+        updatedOperationIds.clear()
+        return runDurableExecution(input, this, inputSerdes, outputSerdes, logDuringReplay, plugins, "request", handler)
+    }
 
     fun named(name: String) = operations.values.single { it.name == name }
 
@@ -40,6 +49,7 @@ class FakeDurableExecutionService(
         error: ErrorObject? = null,
     ) {
         val op = operations.getValue(id)
+        updatedOperationIds += id
         operations[id] =
             when (op.type) {
                 OperationType.CALLBACK -> {

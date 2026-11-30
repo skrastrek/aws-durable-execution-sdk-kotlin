@@ -11,7 +11,9 @@ import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.modules.SerializersModule
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 /** The Lambda durable execution control-plane calls the SDK makes while running an execution. */
 interface DurableExecutionClient {
@@ -113,10 +115,12 @@ class LambdaDurableExecutionClient(
     }
 }
 
+/** The Lambda API's JSON, which sends timestamps as epoch seconds. */
 internal val wireJson =
     Json {
         ignoreUnknownKeys = true
         explicitNulls = false
+        serializersModule = SerializersModule { contextual(Instant::class, EpochSecondsInstantSerializer) }
     }
 
 /** `2026-11-30T10:00:00.123456Z` to `20261130T100000Z`. */

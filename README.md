@@ -49,6 +49,6 @@ A result or error too large for Lambda's 6 MB response is checkpointed on the ex
 
 With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the Node.js, JVM and Kotlin/Native runtimes.
 
-## Not supported yet
+## Plugins
 
-Plugin hooks.
+A `DurableExecutionPlugin` observes an execution, for tracing, metrics or logging. Pass plugins to `runDurableExecution(..., plugins = listOf(...))`. Hooks cover invocations (`onInvocationStart`/`End`), operations (`onOperationStart`/`End`, `onOperationChange` after each checkpoint) and user functions (`onUserFunctionStart`/`End` around step attempts, `waitForCondition` checks and child context blocks). Every hook is optional, and exceptions they throw are ignored.

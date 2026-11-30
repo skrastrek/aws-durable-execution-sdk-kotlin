@@ -80,7 +80,7 @@ class DurableContext internal constructor(
                 // A STARTED step was interrupted: run it again without a second START.
                 if (op?.status != STARTED) execution.checkpoint(update(OperationAction.START))
                 try {
-                    Result.success(StepScope(attempt, logger).block())
+                    Result.success(execution.userFunction(id, attempt, isReplayingChildren = false) { StepScope(attempt, logger).block() })
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -219,7 +219,7 @@ class DurableContext internal constructor(
         if (op?.status != STARTED) execution.checkpoint(update(OperationAction.START))
         val (next, delay) =
             try {
-                val next = StepScope(attempt, logger).check(state)
+                val next = execution.userFunction(id, attempt, isReplayingChildren = false) { StepScope(attempt, logger).check(state) }
                 next to waitStrategy.delayBeforeNextCheck(next, attempt)
             } catch (e: CancellationException) {
                 throw e
@@ -397,7 +397,7 @@ class DurableContext internal constructor(
         }
         val result =
             try {
-                DurableContext(execution, id).block()
+                execution.userFunction(id, attempt = null, isReplayingChildren = op != null) { DurableContext(execution, id).block() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

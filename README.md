@@ -47,6 +47,10 @@ val output: DurableExecutionInvocationOutput =
 
 With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the Node.js, JVM and Kotlin/Native runtimes.
 
+## Plugins
+
+A `DurableExecutionPlugin` observes an execution, for tracing, metrics or logging. Pass plugins to `runDurableExecution(..., plugins = listOf(...))`. Hooks cover invocations (`onInvocationStart`/`End`), operations (`onOperationStart`/`End`, `onOperationChange` after each checkpoint) and user functions (`onUserFunctionStart`/`End` around step attempts, `waitForCondition` checks and child context blocks). Every hook is optional, and exceptions they throw are ignored.
+
 ## Not supported yet
 
-Plugin hooks, and execution results over the 6 MB response limit.
+Execution results over the 6 MB response limit.

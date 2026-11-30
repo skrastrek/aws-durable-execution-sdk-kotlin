@@ -1,0 +1,143 @@
+package io.skrastrek.aws.durable.execution
+
+import io.skrastrek.aws.durable.execution.BatchItemStatus.FAILED
+import io.skrastrek.aws.durable.execution.BatchItemStatus.STARTED
+import io.skrastrek.aws.durable.execution.BatchItemStatus.SUCCEEDED
+import io.skrastrek.aws.durable.execution.InvocationStatus.PENDING
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.seconds
+
+class BatchTest {
+    private val string = jsonSerdes<String?>()
+
+    @Test
+    fun parallelRunsEveryBranchAndReplaysWithoutRunning() =
+        runTest {
+            val service = FakeDurableExecutionService()
+            val runs = mutableListOf<String>()
+            var result: BatchResult<String>? = null
+            val handler: suspend (String?, DurableContext) -> String? = { _, context ->
+                result =
+                    context.parallel(
+                        "fan-out",
+                        listOf(
+                            { step("a") { "A".also { runs += it } } },
+                            { step<String>("b", retryStrategy = RetryStrategy.None) { error("b failed") } },
+                            { step("c") { "C".also { runs += it } } },
+                        ),
+                    )
+                result!!.results().joinToString()
+            }
+
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"A, C\""),
+                service.invoke(string, string, handler = handler),
+            )
+            assertEquals(listOf(SUCCEEDED, FAILED, SUCCEEDED), result!!.all.map { it.status })
+            assertEquals("b failed", result!!.all[1].error?.errorMessage)
+            assertEquals(CompletionReason.ALL_COMPLETED, result!!.completionReason)
+
+            val parallel = service.named("fan-out")
+            assertEquals("Parallel", parallel.subType)
+            val branches = service.operations.values.filter { it.parentId == parallel.id }
+            assertEquals(listOf("ParallelBranch"), branches.map { it.subType }.distinct())
+            assertEquals(branches.map { it.id }.toSet(), listOf("a", "b", "c").map { service.named(it).parentId }.toSet())
+
+            val updates = service.updates.size
+            val first = result
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"A, C\""),
+                service.invoke(string, string, handler = handler),
+            )
+            assertEquals(first, result)
+            assertEquals(listOf("A", "C"), runs)
+            assertEquals(updates, service.updates.size)
+        }
+
+    @Test
+    fun waitingBranchDoesNotHoldUpTheOthers() =
+        runTest {
+            val service = FakeDurableExecutionService()
+            var runs = 0
+            val handler: suspend (String?, DurableContext) -> String? = { _, context ->
+                context
+                    .parallel(
+                        branches =
+                            listOf(
+                                {
+                                    wait(5.seconds, "pause")
+                                    "waited"
+                                },
+                                { step("work") { "worked".also { runs++ } } },
+                            ),
+                        maxConcurrency = 1,
+                    ).results()
+                    .joinToString()
+            }
+
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            assertEquals(OperationStatus.SUCCEEDED, service.named("work").status)
+
+            service.complete(service.named("pause").id, OperationStatus.SUCCEEDED)
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"waited, worked\""),
+                service.invoke(string, string, handler = handler),
+            )
+            assertEquals(1, runs)
+        }
+
+    @Test
+    fun minSuccessfulCompletesWithoutTheRemainingBranches() =
+        runTest {
+            val service = FakeDurableExecutionService()
+            var result: BatchResult<String>? = null
+            val handler: suspend (String?, DurableContext) -> String? = { _, context ->
+                result =
+                    context.parallel(
+                        branches =
+                            listOf(
+                                {
+                                    wait(5.seconds, "slow")
+                                    "slow"
+                                },
+                                { step("fast") { "fast" } },
+                            ),
+                        completion = CompletionConfig(minSuccessful = 1),
+                    )
+                context.wait(1.seconds, "after")
+                result!!.results().joinToString()
+            }
+
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            assertEquals(listOf(STARTED, SUCCEEDED), result!!.all.map { it.status })
+            assertEquals(CompletionReason.MIN_SUCCESSFUL_REACHED, result!!.completionReason)
+
+            // The slow branch completing later does not change the checkpointed result.
+            service.complete(service.named("slow").id, OperationStatus.SUCCEEDED)
+            service.complete(service.named("after").id, OperationStatus.SUCCEEDED)
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"fast\""),
+                service.invoke(string, string, handler = handler),
+            )
+        }
+
+    @Test
+    fun failureToleranceStopsTheBatch() =
+        runTest {
+            val service = FakeDurableExecutionService()
+            val output =
+                service.invoke(string, string) { _, context ->
+                    val result =
+                        context.parallel<String>(
+                            branches = listOf({ error("x") }, { error("y") }, { "z" }),
+                            maxConcurrency = 1,
+                            completion = CompletionConfig(toleratedFailureCount = 1),
+                        )
+                    "${result.completionReason} ${result.all.map { it.status }}"
+                }
+
+            assertEquals("\"FAILURE_TOLERANCE_EXCEEDED [FAILED, FAILED, STARTED]\"", output.result)
+        }
+}

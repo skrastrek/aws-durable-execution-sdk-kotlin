@@ -36,3 +36,10 @@ suspend inline fun <reified I, reified O> DurableContext.invoke(
     name: String? = null,
     tenantId: String? = null,
 ): O = invoke(functionName, input, jsonSerdes(), jsonSerdes(), name, tenantId)
+
+suspend inline fun <reified T> DurableContext.parallel(
+    name: String? = null,
+    branches: List<suspend DurableContext.() -> T>,
+    maxConcurrency: Int? = null,
+    completion: CompletionConfig = CompletionConfig(),
+): BatchResult<T> = parallel(name, branches, jsonSerdes(), maxConcurrency, completion)

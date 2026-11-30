@@ -43,10 +43,12 @@ val output: DurableExecutionInvocationOutput =
     runDurableExecution(event, LambdaDurableExecutionClient.fromEnvironment(), jsonSerdes<Order>(), jsonSerdes<Receipt>(), handler = ::handle)
 ```
 
+A result or error too large for Lambda's 6 MB response is checkpointed on the execution instead, and the response carries none.
+
 `LambdaDurableExecutionClient.fromEnvironment()` signs requests with the execution role's credentials from the Lambda environment. Set `AWS_ENDPOINT_URL_LAMBDA` to use another endpoint. The function's role needs `lambda:CheckpointDurableExecution` and `lambda:GetDurableExecutionState`.
 
 With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the Node.js, JVM and Kotlin/Native runtimes.
 
 ## Not supported yet
 
-Plugin hooks, and execution results over the 6 MB response limit.
+Plugin hooks.

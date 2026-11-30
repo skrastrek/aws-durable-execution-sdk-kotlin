@@ -78,7 +78,7 @@ class FakeDurableExecutionService(
     ) = ExecutionState()
 
     private fun apply(update: OperationUpdate) {
-        val old = operations[update.id]
+        val old = operations[update.id] ?: execution.takeIf { it.id == update.id }
         operations[update.id] =
             when (update.action) {
                 OperationAction.START -> {

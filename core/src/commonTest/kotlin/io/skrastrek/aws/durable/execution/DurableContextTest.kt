@@ -298,6 +298,41 @@ class DurableContextTest {
         }
 
     @Test
+    fun waitForConditionChecksAgainWithTheLastStateUntilDone() =
+        runTest {
+            val service = FakeDurableExecutionService()
+            val checked = mutableListOf<Pair<Int, Int>>()
+            val handler: suspend (String?, DurableContext) -> String? = { _, context ->
+                val count =
+                    context.waitForCondition(
+                        "poll",
+                        initialState = 0,
+                        serdes = jsonSerdes<Int>(),
+                        waitStrategy = { state, attempt -> if (state < 3) (attempt * 10).seconds else null },
+                    ) { state ->
+                        checked += attempt to state
+                        state + 1
+                    }
+                count.toString()
+            }
+
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            service.complete(service.named("poll").id, OperationStatus.READY)
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            service.complete(service.named("poll").id, OperationStatus.READY)
+            assertEquals(DurableExecutionInvocationOutput(SUCCEEDED, "\"3\""), service.invoke(string, string, handler = handler))
+
+            assertEquals(listOf(1 to 0, 2 to 1, 3 to 2), checked)
+            assertEquals("WaitForCondition", service.named("poll").subType)
+            assertEquals(listOf(START, RETRY, START, RETRY, START, SUCCEED), service.updates.map { it.action })
+            assertEquals(listOf(10, 20), service.updates.mapNotNull { it.stepOptions?.nextAttemptDelaySeconds })
+
+            // Replays without checking again.
+            assertEquals(DurableExecutionInvocationOutput(SUCCEEDED, "\"3\""), service.invoke(string, string, handler = handler))
+            assertEquals(3, checked.size)
+        }
+
+    @Test
     fun defaultRetryDelaysFollowExponentialBackoffWithFullJitter() {
         val delays = (1..6).map { RetryStrategy.Default.delayBeforeNextAttempt(Exception(), it) }
         assertTrue(delays[0]!! <= 5.seconds)

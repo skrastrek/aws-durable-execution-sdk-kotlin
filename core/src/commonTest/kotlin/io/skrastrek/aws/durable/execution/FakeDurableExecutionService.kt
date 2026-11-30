@@ -113,7 +113,7 @@ class FakeDurableExecutionService(
                 OperationAction.RETRY -> {
                     old!!.copy(
                         status = OperationStatus.PENDING,
-                        stepDetails = StepDetails((old.stepDetails?.attempt ?: 0) + 1, error = update.error),
+                        stepDetails = StepDetails((old.stepDetails?.attempt ?: 0) + 1, update.payload, update.error),
                     )
                 }
 

@@ -51,7 +51,8 @@ class DurableContext internal constructor(
         block: suspend StepScope.() -> T,
     ): T {
         val slot = next(OperationType.STEP, name, "Step")
-        val attempt = slot.stepAttempt(serdes) { return it }
+        slot.op?.takeIf { it.status == SUCCEEDED }?.let { return serdes.deserialize(it.stepDetails?.result) }
+        val attempt = slot.stepAttempt()
         val outcome =
             if (slot.op?.status == STARTED && semantics == StepSemantics.AT_MOST_ONCE_PER_RETRY) {
                 Result.failure(StepInterruptedException("Step ${slot.id} was interrupted before its result was checkpointed"))
@@ -143,7 +144,8 @@ class DurableContext internal constructor(
         check: suspend StepScope.(state: S) -> S,
     ): S {
         val slot = next(OperationType.STEP, name, "WaitForCondition")
-        val attempt = slot.stepAttempt(serdes) { return it }
+        slot.op?.takeIf { it.status == SUCCEEDED }?.let { return serdes.deserialize(it.stepDetails?.result) }
+        val attempt = slot.stepAttempt()
         // Earlier checks checkpoint their state as the step's result.
         val state = slot.op?.stepDetails?.result.let { if (it == null) initialState else serdes.deserialize(it) }
         if (slot.op?.status != STARTED) slot.checkpoint(START)
@@ -364,18 +366,13 @@ class DurableContext internal constructor(
         ) = execution.checkpoint(OperationUpdate(id, parentId, name, type, subType, action, payload, error).options())
 
         /**
-         * The step attempt to run next. A step an earlier invocation completed passes its result to [completed]
-         * or throws its error; one waiting for its retry delay suspends the execution.
+         * The step attempt to run next, for a step that has not succeeded. A step an earlier invocation failed
+         * throws its error; one waiting for its retry delay suspends the execution.
+         *
+         * Not `suspend inline` with a returning lambda: Kotlin/Native code generation crashes on that (Kotlin 2.4.21).
          */
-        suspend inline fun <T> stepAttempt(
-            serdes: Serdes<T>,
-            completed: (T) -> Nothing,
-        ): Int {
+        suspend fun stepAttempt(): Int {
             when (op?.status) {
-                SUCCEEDED -> {
-                    completed(serdes.deserialize(op.stepDetails?.result))
-                }
-
                 FAILED -> {
                     throw StepException(op.stepDetails?.error)
                 }

@@ -1,5 +1,9 @@
 package io.skrastrek.aws.durable.execution
 
+import io.skrastrek.aws.durable.execution.OperationAction.FAIL
+import io.skrastrek.aws.durable.execution.OperationAction.RETRY
+import io.skrastrek.aws.durable.execution.OperationAction.START
+import io.skrastrek.aws.durable.execution.OperationAction.SUCCEED
 import io.skrastrek.aws.durable.execution.OperationStatus.CANCELLED
 import io.skrastrek.aws.durable.execution.OperationStatus.FAILED
 import io.skrastrek.aws.durable.execution.OperationStatus.PENDING
@@ -7,7 +11,6 @@ import io.skrastrek.aws.durable.execution.OperationStatus.STARTED
 import io.skrastrek.aws.durable.execution.OperationStatus.STOPPED
 import io.skrastrek.aws.durable.execution.OperationStatus.SUCCEEDED
 import io.skrastrek.aws.durable.execution.OperationStatus.TIMED_OUT
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -47,59 +50,29 @@ class DurableContext internal constructor(
         semantics: StepSemantics = StepSemantics.AT_LEAST_ONCE_PER_RETRY,
         block: suspend StepScope.() -> T,
     ): T {
-        val (id, op) = next(OperationType.STEP, name)
-
-        fun update(
-            action: OperationAction,
-            payload: String? = null,
-            error: ErrorObject? = null,
-            options: StepOptions? = null,
-        ) = OperationUpdate(id, parentId, name, OperationType.STEP, "Step", action, payload, error, stepOptions = options)
-
-        when (op?.status) {
-            SUCCEEDED -> {
-                return serdes.deserialize(op.stepDetails?.result)
-            }
-
-            FAILED -> {
-                throw StepException(op.stepDetails?.error)
-            }
-
-            PENDING -> {
-                execution.suspendExecution()
-            }
-
-            // Waiting for the retry delay.
-            else -> {}
-        }
-        val attempt = (op?.stepDetails?.attempt ?: 0) + 1
+        val slot = next(OperationType.STEP, name, "Step")
+        val attempt = slot.stepAttempt(serdes) { return it }
         val outcome =
-            if (op?.status == STARTED && semantics == StepSemantics.AT_MOST_ONCE_PER_RETRY) {
-                Result.failure(StepInterruptedException("Step $id was interrupted before its result was checkpointed"))
+            if (slot.op?.status == STARTED && semantics == StepSemantics.AT_MOST_ONCE_PER_RETRY) {
+                Result.failure(StepInterruptedException("Step ${slot.id} was interrupted before its result was checkpointed"))
             } else {
                 // A STARTED step was interrupted: run it again without a second START.
-                if (op?.status != STARTED) execution.checkpoint(update(OperationAction.START))
-                try {
-                    Result.success(execution.userFunction(id, attempt, isReplayingChildren = false) { StepScope(attempt, logger).block() })
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    Result.failure(e)
-                }
+                if (slot.op?.status != STARTED) slot.checkpoint(START)
+                catching { userStep(slot, attempt, block) }
             }
-        outcome.onSuccess {
-            execution.checkpoint(update(OperationAction.SUCCEED, payload = serdes.serialize(it)))
-            return it
-        }
-        val failure = outcome.exceptionOrNull()!!
-        val error = failure.toErrorObject()
-        val delay = retryStrategy.delayBeforeNextAttempt(failure, attempt)
-        if (delay != null) {
-            execution.checkpoint(update(OperationAction.RETRY, error = error, options = StepOptions(delay.toCheckpointSeconds())))
-            execution.suspendExecution()
-        }
-        execution.checkpoint(update(OperationAction.FAIL, error = error))
-        throw StepException(error)
+        val result =
+            outcome.getOrElse { failure ->
+                val error = failure.toErrorObject()
+                val delay = retryStrategy.delayBeforeNextAttempt(failure, attempt)
+                if (delay != null) {
+                    slot.checkpoint(RETRY, error = error) { copy(stepOptions = StepOptions(delay.toCheckpointSeconds())) }
+                    execution.suspendExecution()
+                }
+                slot.checkpoint(FAIL, error = error)
+                throw StepException(error)
+            }
+        slot.checkpoint(SUCCEED, serdes.serialize(result))
+        return result
     }
 
     /** Suspends the execution for [duration], without running or billing the function meanwhile. */
@@ -107,21 +80,9 @@ class DurableContext internal constructor(
         duration: Duration,
         name: String? = null,
     ) {
-        val (id, op) = next(OperationType.WAIT, name)
-        if (op?.status == SUCCEEDED) return
-        if (op == null) {
-            execution.checkpoint(
-                OperationUpdate(
-                    id,
-                    parentId,
-                    name,
-                    OperationType.WAIT,
-                    "Wait",
-                    OperationAction.START,
-                    waitOptions = WaitOptions(duration.toCheckpointSeconds()),
-                ),
-            )
-        }
+        val slot = next(OperationType.WAIT, name, "Wait")
+        if (slot.op?.status == SUCCEEDED) return
+        if (slot.op == null) slot.checkpoint(START) { copy(waitOptions = WaitOptions(duration.toCheckpointSeconds())) }
         execution.suspendExecution()
     }
 
@@ -130,7 +91,7 @@ class DurableContext internal constructor(
         name: String? = null,
         serdes: Serdes<T>,
         block: suspend DurableContext.() -> T,
-    ): T = childContext(next(OperationType.CONTEXT, name), name, "RunInChildContext", serdes, ::ChildContextException, block)
+    ): T = childContext(next(OperationType.CONTEXT, name, "RunInChildContext"), serdes, ::ChildContextException, block)
 
     /** Creates a callback an external system completes through `SendDurableExecutionCallbackSuccess`/`Failure`. */
     suspend fun <T> createCallback(
@@ -139,22 +100,14 @@ class DurableContext internal constructor(
         timeout: Duration? = null,
         heartbeatTimeout: Duration? = null,
     ): DurableCallback<T> {
-        val (id, existing) = next(OperationType.CALLBACK, name)
+        val slot = next(OperationType.CALLBACK, name, "Callback")
         val op =
-            existing ?: execution.checkpoint(
-                OperationUpdate(
-                    id,
-                    parentId,
-                    name,
-                    OperationType.CALLBACK,
-                    "Callback",
-                    OperationAction.START,
-                    callbackOptions = CallbackOptions(timeout?.toCheckpointSeconds(), heartbeatTimeout?.toCheckpointSeconds()),
-                ),
-            )
-        val callbackId = op?.callbackDetails?.callbackId ?: error("Callback $id has no CallbackId")
+            slot.op ?: slot.checkpoint(START) {
+                copy(callbackOptions = CallbackOptions(timeout?.toCheckpointSeconds(), heartbeatTimeout?.toCheckpointSeconds()))
+            }
+        val callbackId = op?.callbackDetails?.callbackId ?: error("Callback ${slot.id} has no CallbackId")
         return DurableCallback(callbackId) {
-            val current = execution.operations.getValue(id)
+            val current = execution.operations.getValue(slot.id)
             when (current.status) {
                 SUCCEEDED -> serdes.deserialize(current.callbackDetails?.result)
                 FAILED, TIMED_OUT, CANCELLED, STOPPED -> throw CallbackException(current.callbackDetails?.error, current.status)
@@ -172,7 +125,7 @@ class DurableContext internal constructor(
         retryStrategy: RetryStrategy = RetryStrategy.Default,
         submitter: suspend StepScope.(callbackId: String) -> Unit,
     ): T =
-        childContext(next(OperationType.CONTEXT, name), name, "WaitForCallback", serdes, { CallbackException(it, null) }) {
+        childContext(next(OperationType.CONTEXT, name, "WaitForCallback"), serdes, { CallbackException(it, null) }) {
             val callback = createCallback(serdes = serdes, timeout = timeout, heartbeatTimeout = heartbeatTimeout)
             step(serdes = JsonSerdes(Unit.serializer()), retryStrategy = retryStrategy) { submitter(callback.callbackId) }
             callback.await()
@@ -189,51 +142,26 @@ class DurableContext internal constructor(
         waitStrategy: WaitStrategy<S>,
         check: suspend StepScope.(state: S) -> S,
     ): S {
-        val (id, op) = next(OperationType.STEP, name)
-
-        fun update(
-            action: OperationAction,
-            payload: String? = null,
-            error: ErrorObject? = null,
-            options: StepOptions? = null,
-        ) = OperationUpdate(id, parentId, name, OperationType.STEP, "WaitForCondition", action, payload, error, stepOptions = options)
-
-        when (op?.status) {
-            SUCCEEDED -> {
-                return serdes.deserialize(op.stepDetails?.result)
-            }
-
-            FAILED -> {
-                throw StepException(op.stepDetails?.error)
-            }
-
-            PENDING -> {
-                execution.suspendExecution()
-            }
-
-            else -> {}
-        }
-        val attempt = (op?.stepDetails?.attempt ?: 0) + 1
+        val slot = next(OperationType.STEP, name, "WaitForCondition")
+        val attempt = slot.stepAttempt(serdes) { return it }
         // Earlier checks checkpoint their state as the step's result.
-        val state = op?.stepDetails?.result.let { if (it == null) initialState else serdes.deserialize(it) }
-        if (op?.status != STARTED) execution.checkpoint(update(OperationAction.START))
+        val state = slot.op?.stepDetails?.result.let { if (it == null) initialState else serdes.deserialize(it) }
+        if (slot.op?.status != STARTED) slot.checkpoint(START)
         val (next, delay) =
-            try {
-                val next = execution.userFunction(id, attempt, isReplayingChildren = false) { StepScope(attempt, logger).check(state) }
+            catching {
+                val next = userStep(slot, attempt) { check(state) }
                 next to waitStrategy.delayBeforeNextCheck(next, attempt)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                val error = e.toErrorObject()
-                execution.checkpoint(update(OperationAction.FAIL, error = error))
+            }.getOrElse {
+                val error = it.toErrorObject()
+                slot.checkpoint(FAIL, error = error)
                 throw StepException(error)
             }
         val payload = serdes.serialize(next)
         if (delay == null) {
-            execution.checkpoint(update(OperationAction.SUCCEED, payload))
+            slot.checkpoint(SUCCEED, payload)
             return next
         }
-        execution.checkpoint(update(OperationAction.RETRY, payload, options = StepOptions(delay.toCheckpointSeconds())))
+        slot.checkpoint(RETRY, payload) { copy(stepOptions = StepOptions(delay.toCheckpointSeconds())) }
         execution.suspendExecution()
     }
 
@@ -246,19 +174,11 @@ class DurableContext internal constructor(
         name: String? = null,
         tenantId: String? = null,
     ): O {
-        val (id, existing) = next(OperationType.CHAINED_INVOKE, name)
+        val slot = next(OperationType.CHAINED_INVOKE, name, subType = null)
         val op =
-            existing ?: execution.checkpoint(
-                OperationUpdate(
-                    id,
-                    parentId,
-                    name,
-                    OperationType.CHAINED_INVOKE,
-                    action = OperationAction.START,
-                    payload = inputSerdes.serialize(input),
-                    chainedInvokeOptions = ChainedInvokeOptions(functionName, tenantId),
-                ),
-            )
+            slot.op ?: slot.checkpoint(START, inputSerdes.serialize(input)) {
+                copy(chainedInvokeOptions = ChainedInvokeOptions(functionName, tenantId))
+            }
         return when (op?.status) {
             SUCCEEDED -> outputSerdes.deserialize(op.chainedInvokeDetails?.result)
             FAILED, TIMED_OUT, CANCELLED, STOPPED -> throw InvokeException(op.chainedInvokeDetails?.error, op.status)
@@ -301,21 +221,16 @@ class DurableContext internal constructor(
         completion: CompletionConfig,
     ): BatchResult<T> {
         require(maxConcurrency == null || maxConcurrency > 0) { "maxConcurrency must be positive" }
-        val (id, op) = next(OperationType.CONTEXT, name)
-
-        suspend fun checkpoint(
-            action: OperationAction,
-            payload: String? = null,
-        ) = execution.checkpoint(OperationUpdate(id, parentId, name, OperationType.CONTEXT, subType, action, payload))
-
+        val slot = next(OperationType.CONTEXT, name, subType)
+        val op = slot.op
         val summary = if (op?.status == SUCCEEDED) durableJson.decodeFromString<BatchSummary>(op.contextDetails?.result!!) else null
-        if (op == null) checkpoint(OperationAction.START)
-        val context = DurableContext(execution, id)
-        val slots = items.map { context.next(OperationType.CONTEXT, null) }
+        if (op == null) slot.checkpoint(START)
+        val context = DurableContext(execution, slot.id)
+        val slots = items.map { context.next(OperationType.CONTEXT, null, itemSubType) }
 
         suspend fun run(index: Int): BatchItem<T> =
             try {
-                val result = context.childContext(slots[index], null, itemSubType, serdes, ::ChildContextException, items[index])
+                val result = context.childContext(slots[index], serdes, ::ChildContextException, items[index])
                 BatchItem(index, BatchItemStatus.SUCCEEDED, result)
             } catch (e: ChildContextException) {
                 BatchItem(index, BatchItemStatus.FAILED, error = e.error)
@@ -367,59 +282,57 @@ class DurableContext internal constructor(
                 reason
             } ?: execution.suspendExecution()
         val all = done.mapIndexed { i, item -> item ?: BatchItem(i, BatchItemStatus.STARTED) }
-        checkpoint(OperationAction.SUCCEED, durableJson.encodeToString(BatchSummary(all.map { it.status }, reason)))
+        slot.checkpoint(SUCCEED, durableJson.encodeToString(BatchSummary(all.map { it.status }, reason)))
         return BatchResult(all, reason)
     }
 
     private suspend fun <T> childContext(
-        slot: Pair<String, Operation?>,
-        name: String?,
-        subType: String,
+        slot: Slot,
         serdes: Serdes<T>,
         exception: (ErrorObject?) -> Exception,
         block: suspend DurableContext.() -> T,
     ): T {
-        val (id, op) = slot
-
-        suspend fun checkpoint(
-            action: OperationAction,
-            payload: String? = null,
-            error: ErrorObject? = null,
-            options: ContextOptions? = null,
-        ) = execution.checkpoint(OperationUpdate(id, parentId, name, OperationType.CONTEXT, subType, action, payload, error, options))
-
+        val op = slot.op
         // A result too large to checkpoint is rebuilt by running the child again over its checkpointed operations.
         val rebuild = op?.status == SUCCEEDED && op.contextDetails?.replayChildren == true
         when {
             op?.status == SUCCEEDED && !rebuild -> return serdes.deserialize(op.contextDetails?.result)
             op?.status == FAILED -> throw exception(op.contextDetails?.error)
-            op == null -> checkpoint(OperationAction.START)
+            op == null -> slot.checkpoint(START)
         }
         val result =
-            try {
-                execution.userFunction(id, attempt = null, isReplayingChildren = op != null) { DurableContext(execution, id).block() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                val error = e.toErrorObject()
-                if (!rebuild) checkpoint(OperationAction.FAIL, error = error)
+            catching {
+                execution.userFunction(slot.id, attempt = null, isReplayingChildren = op != null) {
+                    DurableContext(execution, slot.id).block()
+                }
+            }.getOrElse {
+                val error = it.toErrorObject()
+                if (!rebuild) slot.checkpoint(FAIL, error = error)
                 throw exception(error)
             }
         if (rebuild) return result
         val payload = serdes.serialize(result)
         if ((payload?.encodeToByteArray()?.size ?: 0) > MAX_CONTEXT_RESULT_BYTES) {
-            checkpoint(OperationAction.SUCCEED, options = ContextOptions(replayChildren = true))
+            slot.checkpoint(SUCCEED) { copy(contextOptions = ContextOptions(replayChildren = true)) }
         } else {
-            checkpoint(OperationAction.SUCCEED, payload = payload)
+            slot.checkpoint(SUCCEED, payload)
         }
         return result
     }
 
-    /** The next operation's id, and its checkpoint from an earlier invocation if there is one. */
+    /** Runs one attempt of a step's [block]. */
+    private suspend fun <T> userStep(
+        slot: Slot,
+        attempt: Int,
+        block: suspend StepScope.() -> T,
+    ): T = execution.userFunction(slot.id, attempt, isReplayingChildren = false) { StepScope(attempt, logger).block() }
+
+    /** The next operation, with its checkpoint from an earlier invocation if there is one. */
     private suspend fun next(
         type: OperationType,
         name: String?,
-    ): Pair<String, Operation?> {
+        subType: String?,
+    ): Slot {
         val id = operationId(parentId, ++counter)
         val op = execution.operations[id]
         if (op != null && (op.type != type || op.name != name)) {
@@ -431,7 +344,51 @@ class DurableContext internal constructor(
             )
         }
         if (op == null || !op.status.isTerminal) execution.replaying = false
-        return id to op
+        return Slot(id, op, name, type, subType)
+    }
+
+    /** One operation of this context, and its checkpoint from an earlier invocation if there is one. */
+    private inner class Slot(
+        val id: String,
+        val op: Operation?,
+        val name: String?,
+        val type: OperationType,
+        val subType: String?,
+    ) {
+        /** Checkpoints [action] on this operation; [options] adds the action's type-specific options. */
+        suspend fun checkpoint(
+            action: OperationAction,
+            payload: String? = null,
+            error: ErrorObject? = null,
+            options: OperationUpdate.() -> OperationUpdate = { this },
+        ) = execution.checkpoint(OperationUpdate(id, parentId, name, type, subType, action, payload, error).options())
+
+        /**
+         * The step attempt to run next. A step an earlier invocation completed passes its result to [completed]
+         * or throws its error; one waiting for its retry delay suspends the execution.
+         */
+        suspend inline fun <T> stepAttempt(
+            serdes: Serdes<T>,
+            completed: (T) -> Nothing,
+        ): Int {
+            when (op?.status) {
+                SUCCEEDED -> {
+                    completed(serdes.deserialize(op.stepDetails?.result))
+                }
+
+                FAILED -> {
+                    throw StepException(op.stepDetails?.error)
+                }
+
+                PENDING -> {
+                    execution.suspendExecution()
+                }
+
+                // STARTED: interrupted; READY: the retry delay has passed.
+                else -> {}
+            }
+            return (op?.stepDetails?.attempt ?: 0) + 1
+        }
     }
 
     private companion object {

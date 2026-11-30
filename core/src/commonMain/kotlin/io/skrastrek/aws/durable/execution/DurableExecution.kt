@@ -38,14 +38,12 @@ suspend fun <I, O> runDurableExecution(
     val isFirstInvocation = !execution.replaying
     execution.startInvocation(isFirstInvocation, input.updatedOperationIds.toSet())
     val (output, response) =
-        try {
+        catching {
             val output = runHandler(execution, inputSerdes, outputSerdes, handler)
             output to execution.toResponse(output)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            execution.endInvocation(isFirstInvocation, InvocationEndStatus.RETRYING, e.toErrorObject())
-            throw e
+        }.getOrElse {
+            execution.endInvocation(isFirstInvocation, InvocationEndStatus.RETRYING, it.toErrorObject())
+            throw it
         }
     execution.endInvocation(isFirstInvocation, InvocationEndStatus.valueOf(output.status.name), output.error)
     return response
@@ -58,17 +56,13 @@ private suspend fun <I, O> runHandler(
     handler: suspend (input: I, context: DurableContext) -> O,
 ): DurableExecutionInvocationOutput =
     coroutineScope {
-        val executionInput = execution.operations.values.firstOrNull { it.type == OperationType.EXECUTION }?.executionDetails?.inputPayload
+        val executionInput = execution.executionOperation?.executionDetails?.inputPayload
         val user =
             async {
-                try {
-                    val result = handler(inputSerdes.deserialize(executionInput), DurableContext(execution, parentId = null))
-                    DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, result = outputSerdes.serialize(result))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = e.toErrorObject())
-                }
+                catching { handler(inputSerdes.deserialize(executionInput), DurableContext(execution, parentId = null)) }.fold(
+                    { DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, result = outputSerdes.serialize(it)) },
+                    { DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = it.toErrorObject()) },
+                )
             }
         select {
             user.onAwait { it }
@@ -78,13 +72,13 @@ private suspend fun <I, O> runHandler(
 
 /** [output] as Lambda can return it: an outcome too large for the response is checkpointed instead. */
 private suspend fun Execution.toResponse(output: DurableExecutionInvocationOutput): DurableExecutionInvocationOutput {
-    val executionOperation = operations.values.firstOrNull { it.type == OperationType.EXECUTION }
-    if (executionOperation == null || output.status == InvocationStatus.PENDING || output.fitsLambdaResponse()) return output
+    val op = executionOperation
+    if (op == null || output.status == InvocationStatus.PENDING || output.fitsLambdaResponse()) return output
     // As the Java, JS and Python SDKs do: the service records the outcome, the response carries none.
     val succeeded = output.status == InvocationStatus.SUCCEEDED
     send(
         OperationUpdate(
-            executionOperation.id,
+            op.id,
             type = OperationType.EXECUTION,
             action = if (succeeded) OperationAction.SUCCEED else OperationAction.FAIL,
             payload = output.result,
@@ -127,13 +121,9 @@ internal class Execution(
 
     /** Persists [update] and returns the operation as the service now records it. */
     suspend fun checkpoint(update: OperationUpdate): Operation? {
-        try {
-            send(update)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
+        catching { send(update) }.getOrElse {
             // Not the handler's to catch: the invocation fails and Lambda retries it.
-            termination.completeExceptionally(e)
+            termination.completeExceptionally(it)
             awaitCancellation()
         }
         return operations[update.id]
@@ -192,7 +182,9 @@ internal class Execution(
     // ponytail: copies every operation per hook, O(operations) per checkpoint when plugins are registered.
     private fun infos(isReplay: Boolean = false) = operations.mapValues { it.value.toInfo(isReplay) }
 
-    private val executionStart get() = operations.values.firstOrNull { it.type == OperationType.EXECUTION }?.startTimestamp
+    val executionOperation get() = operations.values.firstOrNull { it.type == OperationType.EXECUTION }
+
+    private val executionStart get() = executionOperation?.startTimestamp
 
     fun startInvocation(
         isFirstInvocation: Boolean,
@@ -200,21 +192,8 @@ internal class Execution(
     ) {
         if (plugins.isEmpty()) return
         val all = infos(isReplay = true)
-        notify {
-            onInvocationStart(
-                InvocationInfo(
-                    requestId,
-                    arn,
-                    isFirstInvocation,
-                    executionStart,
-                    all,
-                    all.filterKeys {
-                        it in
-                            updatedOperationIds
-                    },
-                ),
-            )
-        }
+        val updated = all.filterKeys { it in updatedOperationIds }
+        notify { onInvocationStart(InvocationInfo(requestId, arn, isFirstInvocation, executionStart, all, updated)) }
         for (op in operations.values) {
             when {
                 op.type == OperationType.EXECUTION -> {}
@@ -271,35 +250,31 @@ internal class Execution(
         if (plugins.isEmpty()) return block()
         val info = { operations.getValue(operationId).toInfo(isReplay = false) }
         notify { onUserFunctionStart(UserFunctionStartInfo(info(), attempt, isReplayingChildren)) }
-        val (outcome, error) =
-            try {
-                return block().also {
-                    notify {
-                        onUserFunctionEnd(UserFunctionEndInfo(info(), attempt, isReplayingChildren, UserFunctionOutcome.SUCCEEDED, null))
-                    }
-                }
-            } catch (e: CancellationException) {
-                UserFunctionOutcome.INCOMPLETE to e
-            } catch (e: Throwable) {
-                UserFunctionOutcome.FAILED to e
-            }
-        notify {
-            onUserFunctionEnd(
-                UserFunctionEndInfo(
-                    info(),
-                    attempt,
-                    isReplayingChildren,
-                    outcome,
-                    error.takeIf {
-                        outcome ==
-                            UserFunctionOutcome.FAILED
-                    },
-                ),
-            )
+        var outcome = UserFunctionOutcome.INCOMPLETE
+        var error: Throwable? = null
+        try {
+            return block().also { outcome = UserFunctionOutcome.SUCCEEDED }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            outcome = UserFunctionOutcome.FAILED
+            error = e
+            throw e
+        } finally {
+            notify { onUserFunctionEnd(UserFunctionEndInfo(info(), attempt, isReplayingChildren, outcome, error)) }
         }
-        throw error
     }
 }
+
+/** [runCatching] that lets cancellation through, so a cancelled coroutine stays cancelled. */
+internal inline fun <T> catching(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
 
 /** Marks a batch branch's coroutine: [signal] completes when the branch has to wait for a later invocation. */
 internal class Suspension : AbstractCoroutineContextElement(Suspension) {

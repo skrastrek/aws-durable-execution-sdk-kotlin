@@ -40,3 +40,11 @@ fun interface RetryStrategy {
 }
 
 enum class Jitter { NONE, FULL }
+
+/** Decides whether [DurableContext.waitForCondition] checks again. Returns the delay before the next check, or `null` when done. */
+fun interface WaitStrategy<S> {
+    fun delayBeforeNextCheck(
+        state: S,
+        attempt: Int,
+    ): Duration?
+}

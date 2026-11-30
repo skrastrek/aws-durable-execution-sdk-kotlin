@@ -51,3 +51,10 @@ suspend inline fun <I, reified O> DurableContext.map(
     completion: CompletionConfig = CompletionConfig(),
     noinline block: suspend DurableContext.(item: I, index: Int) -> O,
 ): BatchResult<O> = map(name, items, jsonSerdes(), maxConcurrency, completion, block)
+
+suspend inline fun <reified S> DurableContext.waitForCondition(
+    name: String? = null,
+    initialState: S,
+    waitStrategy: WaitStrategy<S>,
+    noinline check: suspend StepScope.(state: S) -> S,
+): S = waitForCondition(name, initialState, jsonSerdes(), waitStrategy, check)

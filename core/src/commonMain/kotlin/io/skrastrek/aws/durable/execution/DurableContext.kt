@@ -178,6 +178,65 @@ class DurableContext internal constructor(
             callback.await()
         }
 
+    /**
+     * Runs [check] on the state until [waitStrategy] returns no delay, waiting between checks without running
+     * the function. Each check gets the state the previous one returned, starting with [initialState].
+     */
+    suspend fun <S> waitForCondition(
+        name: String? = null,
+        initialState: S,
+        serdes: Serdes<S>,
+        waitStrategy: WaitStrategy<S>,
+        check: suspend StepScope.(state: S) -> S,
+    ): S {
+        val (id, op) = next(OperationType.STEP, name)
+
+        fun update(
+            action: OperationAction,
+            payload: String? = null,
+            error: ErrorObject? = null,
+            options: StepOptions? = null,
+        ) = OperationUpdate(id, parentId, name, OperationType.STEP, "WaitForCondition", action, payload, error, stepOptions = options)
+
+        when (op?.status) {
+            SUCCEEDED -> {
+                return serdes.deserialize(op.stepDetails?.result)
+            }
+
+            FAILED -> {
+                throw StepException(op.stepDetails?.error)
+            }
+
+            PENDING -> {
+                execution.suspendExecution()
+            }
+
+            else -> {}
+        }
+        val attempt = (op?.stepDetails?.attempt ?: 0) + 1
+        // Earlier checks checkpoint their state as the step's result.
+        val state = op?.stepDetails?.result.let { if (it == null) initialState else serdes.deserialize(it) }
+        if (op?.status != STARTED) execution.checkpoint(update(OperationAction.START))
+        val (next, delay) =
+            try {
+                val next = StepScope(attempt, logger).check(state)
+                next to waitStrategy.delayBeforeNextCheck(next, attempt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val error = e.toErrorObject()
+                execution.checkpoint(update(OperationAction.FAIL, error = error))
+                throw StepException(error)
+            }
+        val payload = serdes.serialize(next)
+        if (delay == null) {
+            execution.checkpoint(update(OperationAction.SUCCEED, payload))
+            return next
+        }
+        execution.checkpoint(update(OperationAction.RETRY, payload, options = StepOptions(delay.toCheckpointSeconds())))
+        execution.suspendExecution()
+    }
+
     /** Invokes another Lambda function and waits for its result. */
     suspend fun <I, O> invoke(
         functionName: String,

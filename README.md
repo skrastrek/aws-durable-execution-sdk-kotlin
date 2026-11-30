@@ -51,7 +51,7 @@ With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `d
 
 ## Testing
 
-`io.skrastrek:aws-durable-execution-sdk-kotlin-testing` runs a durable function in memory on every target. `LocalDurableTestRunner.runUntilComplete` applies checkpoints and invokes the handler again until it completes. Waits and retry delays finish straight away, and chained invokes return what `stubInvoke` returns.
+`io.skrastrek:aws-durable-execution-sdk-kotlin-testing` runs a durable function in memory on every target. `LocalDurableTestRunner.runUntilComplete` applies checkpoints and invokes the handler again until it completes. Waits and retry delays take their real duration through `delay`, in the order they are due. Run it under `runTest` and virtual time skips them, so a test can assert on `currentTime`. Chained invokes return what `stubInvoke` returns.
 
 ```kotlin
 val runner = LocalDurableTestRunner(jsonSerdes<Order>(), jsonSerdes<Receipt>(), handler = ::handle)

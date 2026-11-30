@@ -1,15 +1,18 @@
 package io.skrastrek.aws.durable.execution.testing
 
+import io.skrastrek.aws.durable.execution.DurableContext
 import io.skrastrek.aws.durable.execution.InvocationStatus
 import io.skrastrek.aws.durable.execution.OperationStatus
 import io.skrastrek.aws.durable.execution.OperationType
 import io.skrastrek.aws.durable.execution.WaitStrategy
 import io.skrastrek.aws.durable.execution.jsonSerdes
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 class LocalDurableTestRunnerTest {
@@ -21,7 +24,8 @@ class LocalDurableTestRunnerTest {
         runTest {
             val runner =
                 LocalDurableTestRunner(string, string) { name, context ->
-                    val attempts = context.step("flaky", int) { if (attempt < 3) error("attempt $attempt") else attempt }
+                    val attempts =
+                        context.step("flaky", int, { _, _ -> 5.seconds }) { if (attempt < 3) error("attempt $attempt") else attempt }
                     context.wait(1.hours, "sleep")
                     val polls =
                         context.waitForCondition("poll", 0, int, { n, _ -> if (n < 2) 1.seconds else null }) { it + 1 }
@@ -36,10 +40,38 @@ class LocalDurableTestRunnerTest {
             assertEquals("Hello, World 3 2", result.result)
             // 2 retries, 1 wait, 1 condition delay, 1 invoke.
             assertEquals(6, result.invocations)
+            // Virtual time: 2 retries of 5s, the 1h wait, 1 condition delay of 1s.
+            assertEquals(1.hours + 11.seconds, currentTime.milliseconds)
             assertEquals(OperationStatus.SUCCEEDED, result.operation("sleep").status)
             assertEquals("3", result.operation("flaky").result)
             assertEquals(OperationType.STEP, result.operation("flaky").type)
             assertEquals("\"Hello, World\"", result.operations.single { it.type == OperationType.CHAINED_INVOKE }.result)
+        }
+
+    @Test
+    fun waitsCompleteInTheOrderTheyAreDue() =
+        runTest {
+            val finished = mutableListOf<String>()
+            val runner =
+                LocalDurableTestRunner(string, string) { _, context ->
+                    val branches =
+                        listOf<suspend DurableContext.() -> String>(
+                            {
+                                wait(1.hours)
+                                step("long", string) { "long".also { finished += "long at ${currentTime.milliseconds}" } }
+                            },
+                            {
+                                wait(1.seconds)
+                                step("short", string) { "short".also { finished += "short at ${currentTime.milliseconds}" } }
+                            },
+                        )
+                    context.parallel(branches = branches, serdes = string).results().joinToString()
+                }
+
+            val result = runner.runUntilComplete("")
+
+            assertEquals("long, short", result.result)
+            assertEquals(listOf("short at 1s", "long at 1h"), finished)
         }
 
     @Test

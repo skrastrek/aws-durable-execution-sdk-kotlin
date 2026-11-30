@@ -10,11 +10,15 @@ import io.skrastrek.aws.durable.execution.OperationStatus
 import io.skrastrek.aws.durable.execution.OperationType
 import io.skrastrek.aws.durable.execution.Serdes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
- * Runs a durable function in memory, invoking it again until it completes: waits and retry delays finish
- * straight away, and chained invokes return what [stubInvoke] says. Callbacks stay open until the test
- * completes them with [LocalDurableExecutionService.completeCallback] on [service] and calls [resume].
+ * Runs a durable function in memory, invoking it again until it completes. Waits and retry delays take their
+ * real duration through [delay], in order: run under `runTest` and virtual time skips them, so the test can
+ * assert on `currentTime`. Chained invokes return what [stubInvoke] says, straight away. Callbacks stay open
+ * until the test completes them with [LocalDurableExecutionService.completeCallback] on [service] and calls [resume].
  */
 class LocalDurableTestRunner<I, O>(
     private val inputSerdes: Serdes<I>,
@@ -24,6 +28,14 @@ class LocalDurableTestRunner<I, O>(
     private val handler: suspend (input: I, context: DurableContext) -> O,
 ) {
     private val invokeStubs = mutableMapOf<String, suspend (String?) -> String?>()
+
+    /** When each pending wait or retry delay is due, on [now]'s clock. */
+    private val timers = mutableMapOf<String, Duration>()
+    private var seenUpdates = 0
+
+    // ponytail: advances only by the runner's own delays; time a handler spends inside an invocation (e.g. a delay
+    // in a step) is not added, so a timer it starts fires that much early. Read TestCoroutineScheduler if that matters.
+    private var now = Duration.ZERO
 
     /** The execution the last [runUntilComplete] started. */
     var service = LocalDurableExecutionService()
@@ -45,6 +57,9 @@ class LocalDurableTestRunner<I, O>(
         maxInvocations: Int = 1000,
     ): TestResult<O> {
         service = LocalDurableExecutionService(inputSerdes.serialize(input))
+        timers.clear()
+        seenUpdates = 0
+        now = Duration.ZERO
         return resume(maxInvocations)
     }
 
@@ -65,30 +80,36 @@ class LocalDurableTestRunner<I, O>(
 
     private fun execution() = service.operations[LocalDurableExecutionService.EXECUTION_ID]
 
-    /** Does what the service does while the function is not running; false when only a callback can make progress. */
+    /**
+     * Does what the service does while the function is not running: completes chained invokes, or else delays
+     * until the next wait or retry delay is due and completes the operations due by then. False when only a
+     * callback can make progress.
+     */
     private suspend fun advance(): Boolean {
-        var progressed = false
-        for (op in service.operations.values.toList()) {
-            when {
-                op.type == OperationType.WAIT && op.status == OperationStatus.STARTED -> {
-                    service.complete(op.id, OperationStatus.SUCCEEDED)
+        for (update in service.updates.drop(seenUpdates)) {
+            val seconds =
+                when (update.action) {
+                    OperationAction.START -> update.waitOptions?.waitSeconds
+                    OperationAction.RETRY -> update.stepOptions?.nextAttemptDelaySeconds
+                    else -> null
                 }
-
-                op.type == OperationType.STEP && op.status == OperationStatus.PENDING -> {
-                    service.complete(op.id, OperationStatus.READY)
-                }
-
-                op.type == OperationType.CHAINED_INVOKE && op.status == OperationStatus.STARTED -> {
-                    completeInvoke(op)
-                }
-
-                else -> {
-                    continue
-                }
-            }
-            progressed = true
+            if (seconds != null) timers[update.id] = now + seconds.seconds
         }
-        return progressed
+        seenUpdates = service.updates.size
+
+        val invokes = service.operations.values.filter { it.type == OperationType.CHAINED_INVOKE && it.status == OperationStatus.STARTED }
+        invokes.forEach { completeInvoke(it) }
+        if (invokes.isNotEmpty()) return true
+
+        val due = timers.values.minOrNull() ?: return false
+        delay(due - now)
+        now = due
+        for (id in timers.filterValues { it <= now }.keys) {
+            timers -= id
+            val ready = if (service.operations.getValue(id).type == OperationType.WAIT) OperationStatus.SUCCEEDED else OperationStatus.READY
+            service.complete(id, ready)
+        }
+        return true
     }
 
     private suspend fun completeInvoke(op: Operation) {

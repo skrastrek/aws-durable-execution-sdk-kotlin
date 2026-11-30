@@ -8,6 +8,14 @@ import io.skrastrek.aws.durable.execution.OperationStatus.STOPPED
 import io.skrastrek.aws.durable.execution.OperationStatus.SUCCEEDED
 import io.skrastrek.aws.durable.execution.OperationStatus.TIMED_OUT
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.builtins.serializer
 import org.kotlincrypto.hash.sha2.SHA256
 import kotlin.math.ceil
@@ -122,7 +130,7 @@ class DurableContext internal constructor(
         name: String? = null,
         serdes: Serdes<T>,
         block: suspend DurableContext.() -> T,
-    ): T = childContext(name, "RunInChildContext", serdes, ::ChildContextException, block)
+    ): T = childContext(next(OperationType.CONTEXT, name), name, "RunInChildContext", serdes, ::ChildContextException, block)
 
     /** Creates a callback an external system completes through `SendDurableExecutionCallbackSuccess`/`Failure`. */
     suspend fun <T> createCallback(
@@ -164,7 +172,7 @@ class DurableContext internal constructor(
         retryStrategy: RetryStrategy = RetryStrategy.Default,
         submitter: suspend StepScope.(callbackId: String) -> Unit,
     ): T =
-        childContext(name, "WaitForCallback", serdes, { CallbackException(it, null) }) {
+        childContext(next(OperationType.CONTEXT, name), name, "WaitForCallback", serdes, { CallbackException(it, null) }) {
             val callback = createCallback(serdes = serdes, timeout = timeout, heartbeatTimeout = heartbeatTimeout)
             step(serdes = JsonSerdes(Unit.serializer()), retryStrategy = retryStrategy) { submitter(callback.callbackId) }
             callback.await()
@@ -199,14 +207,107 @@ class DurableContext internal constructor(
         }
     }
 
+    /**
+     * Runs [branches] concurrently, each in its own child context, until they complete or [completion] is met.
+     * A branch that has to wait does not hold up the others; the batch waits once none of them can progress.
+     */
+    suspend fun <T> parallel(
+        name: String? = null,
+        branches: List<suspend DurableContext.() -> T>,
+        serdes: Serdes<T>,
+        maxConcurrency: Int? = null,
+        completion: CompletionConfig = CompletionConfig(),
+    ): BatchResult<T> = batch(name, "Parallel", "ParallelBranch", branches, serdes, maxConcurrency, completion)
+
+    private suspend fun <T> batch(
+        name: String?,
+        subType: String,
+        itemSubType: String,
+        items: List<suspend DurableContext.() -> T>,
+        serdes: Serdes<T>,
+        maxConcurrency: Int?,
+        completion: CompletionConfig,
+    ): BatchResult<T> {
+        require(maxConcurrency == null || maxConcurrency > 0) { "maxConcurrency must be positive" }
+        val (id, op) = next(OperationType.CONTEXT, name)
+
+        suspend fun checkpoint(
+            action: OperationAction,
+            payload: String? = null,
+        ) = execution.checkpoint(OperationUpdate(id, parentId, name, OperationType.CONTEXT, subType, action, payload))
+
+        val summary = if (op?.status == SUCCEEDED) durableJson.decodeFromString<BatchSummary>(op.contextDetails?.result!!) else null
+        if (op == null) checkpoint(OperationAction.START)
+        val context = DurableContext(execution, id)
+        val slots = items.map { context.next(OperationType.CONTEXT, null) }
+
+        suspend fun run(index: Int): BatchItem<T> =
+            try {
+                val result = context.childContext(slots[index], null, itemSubType, serdes, ::ChildContextException, items[index])
+                BatchItem(index, BatchItemStatus.SUCCEEDED, result)
+            } catch (e: ChildContextException) {
+                BatchItem(index, BatchItemStatus.FAILED, error = e.error)
+            }
+
+        // Replay the items the batch completed with; their checkpoints hold the results.
+        if (summary != null) {
+            val all = summary.statuses.mapIndexed { i, status -> if (status == BatchItemStatus.STARTED) BatchItem(i, status) else run(i) }
+            return BatchResult(all, summary.completionReason)
+        }
+
+        val done = arrayOfNulls<BatchItem<T>>(items.size)
+        val reason =
+            coroutineScope {
+                val permits = Semaphore(maxConcurrency ?: items.size.coerceAtLeast(1))
+                // null: the item has to wait for a later invocation.
+                val finished = Channel<Pair<Int, BatchItem<T>?>>(Channel.UNLIMITED)
+                items.indices.forEach { i ->
+                    launch {
+                        val item =
+                            permits.withPermit {
+                                val suspension = Suspension()
+                                val running = async(suspension) { run(i) }
+                                select {
+                                    running.onAwait { it }
+                                    suspension.signal.onAwait {
+                                        running.cancel()
+                                        null
+                                    }
+                                }
+                            }
+                        finished.send(i to item)
+                    }
+                }
+                var reason = completion.reason(0, 0, items.size)
+                var received = 0
+                while (reason == null && received < items.size) {
+                    val (i, item) = finished.receive()
+                    received++
+                    done[i] = item
+                    reason =
+                        completion.reason(
+                            done.count { it?.status == BatchItemStatus.SUCCEEDED },
+                            done.count { it?.status == BatchItemStatus.FAILED },
+                            items.size,
+                        )
+                }
+                coroutineContext.cancelChildren()
+                reason
+            } ?: execution.suspendExecution()
+        val all = done.mapIndexed { i, item -> item ?: BatchItem(i, BatchItemStatus.STARTED) }
+        checkpoint(OperationAction.SUCCEED, durableJson.encodeToString(BatchSummary(all.map { it.status }, reason)))
+        return BatchResult(all, reason)
+    }
+
     private suspend fun <T> childContext(
+        slot: Pair<String, Operation?>,
         name: String?,
         subType: String,
         serdes: Serdes<T>,
         exception: (ErrorObject?) -> Exception,
         block: suspend DurableContext.() -> T,
     ): T {
-        val (id, op) = next(OperationType.CONTEXT, name)
+        val (id, op) = slot
 
         suspend fun checkpoint(
             action: OperationAction,

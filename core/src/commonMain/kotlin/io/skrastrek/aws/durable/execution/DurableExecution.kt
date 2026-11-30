@@ -2,12 +2,17 @@ package io.skrastrek.aws.durable.execution
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Runs one invocation of a durable function: replays the checkpointed operations, runs [handler] until it
@@ -70,10 +75,13 @@ internal class Execution(
     /** Persists [update] and returns the operation as the service now records it. */
     suspend fun checkpoint(update: OperationUpdate): Operation? {
         try {
-            mutex.withLock {
-                val response = client.checkpoint(arn, checkpointToken, listOf(update))
-                response.checkpointToken?.let { checkpointToken = it }
-                merge(response.newExecutionState)
+            // Not cancellable: a request cut off after the service accepted it would leave a spent token behind.
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    val response = client.checkpoint(arn, checkpointToken, listOf(update))
+                    response.checkpointToken?.let { checkpointToken = it }
+                    merge(response.newExecutionState)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -85,9 +93,13 @@ internal class Execution(
         return operations[update.id]
     }
 
-    /** Ends the invocation as PENDING; the service invokes the function again once there is progress. */
+    /**
+     * Ends the invocation as PENDING; the service invokes the function again once there is progress.
+     * Inside a batch branch, ends only that branch: the batch suspends once none of its branches can progress.
+     */
     suspend fun suspendExecution(): Nothing {
-        termination.complete(DurableExecutionInvocationOutput(InvocationStatus.PENDING))
+        currentCoroutineContext()[Suspension]?.signal?.complete(Unit)
+            ?: termination.complete(DurableExecutionInvocationOutput(InvocationStatus.PENDING))
         awaitCancellation()
     }
 
@@ -105,6 +117,13 @@ internal class Execution(
             page = client.getExecutionState(arn, checkpointToken, marker)
         }
     }
+}
+
+/** Marks a batch branch's coroutine: [signal] completes when the branch has to wait for a later invocation. */
+internal class Suspension : AbstractCoroutineContextElement(Suspension) {
+    val signal = CompletableDeferred<Unit>()
+
+    companion object Key : CoroutineContext.Key<Suspension>
 }
 
 internal fun Throwable.toErrorObject() = ErrorObject(errorType = this::class.simpleName, errorMessage = message)

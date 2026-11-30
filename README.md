@@ -24,6 +24,7 @@ suspend fun handle(order: Order, context: DurableContext): Receipt {
 | `createCallback` / `DurableCallback.await` | Creates a callback an external system completes with `SendDurableExecutionCallbackSuccess`/`Failure`. |
 | `waitForCallback` | Creates a callback, hands its id to a submitter in a step, and waits for the result. |
 | `invoke` | Invokes another Lambda function and waits for its result. |
+| `parallel` | Runs branches concurrently, each in its own child context, and returns a `BatchResult` with each branch's result or error. `maxConcurrency` limits how many run at once; `CompletionConfig` stops the batch early after enough successes or too many failures. A branch that waits does not hold up the others. |
 
 Each operation takes a `Serdes` for its result; the overloads without one use kotlinx.serialization (`jsonSerdes<T>()`).
 
@@ -46,4 +47,4 @@ With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `d
 
 ## Not supported yet
 
-`parallel`, `map`, `waitForCondition`, plugin hooks, and execution results over the 6 MB response limit.
+`map`, `waitForCondition`, plugin hooks, and execution results over the 6 MB response limit.

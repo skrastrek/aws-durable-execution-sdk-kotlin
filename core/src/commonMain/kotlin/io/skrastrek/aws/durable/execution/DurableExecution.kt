@@ -18,6 +18,8 @@ import kotlin.coroutines.CoroutineContext
  * Runs one invocation of a durable function: replays the checkpointed operations, runs [handler] until it
  * returns, fails or reaches an operation that has to wait, and reports which of those happened.
  *
+ * A result or error too large for the Lambda response is checkpointed on the EXECUTION operation instead.
+ *
  * Exceptions from the checkpoint API are thrown, so Lambda retries the invocation.
  */
 suspend fun <I, O> runDurableExecution(
@@ -35,9 +37,10 @@ suspend fun <I, O> runDurableExecution(
     execution.load(input.initialExecutionState)
     val isFirstInvocation = !execution.replaying
     execution.startInvocation(isFirstInvocation, input.updatedOperationIds.toSet())
-    val output =
+    val (output, response) =
         try {
-            runHandler(execution, inputSerdes, outputSerdes, handler)
+            val output = runHandler(execution, inputSerdes, outputSerdes, handler)
+            output to execution.toResponse(output)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -45,7 +48,7 @@ suspend fun <I, O> runDurableExecution(
             throw e
         }
     execution.endInvocation(isFirstInvocation, InvocationEndStatus.valueOf(output.status.name), output.error)
-    return output
+    return response
 }
 
 private suspend fun <I, O> runHandler(
@@ -72,6 +75,30 @@ private suspend fun <I, O> runHandler(
             execution.termination.onAwait { it }
         }.also { user.cancel() }
     }
+
+/** [output] as Lambda can return it: an outcome too large for the response is checkpointed instead. */
+private suspend fun Execution.toResponse(output: DurableExecutionInvocationOutput): DurableExecutionInvocationOutput {
+    val executionOperation = operations.values.firstOrNull { it.type == OperationType.EXECUTION }
+    if (executionOperation == null || output.status == InvocationStatus.PENDING || output.fitsLambdaResponse()) return output
+    // As the Java, JS and Python SDKs do: the service records the outcome, the response carries none.
+    val succeeded = output.status == InvocationStatus.SUCCEEDED
+    send(
+        OperationUpdate(
+            executionOperation.id,
+            type = OperationType.EXECUTION,
+            action = if (succeeded) OperationAction.SUCCEED else OperationAction.FAIL,
+            payload = output.result,
+            error = output.error,
+        ),
+    )
+    return DurableExecutionInvocationOutput(output.status, result = if (succeeded) "" else null)
+}
+
+/** Lambda's 6 MB response limit, less the 50-byte margin the other SDKs keep. Measured on the whole response. */
+private const val MAX_RESPONSE_BYTES = 6 * 1024 * 1024 - 50
+
+private fun DurableExecutionInvocationOutput.fitsLambdaResponse() =
+    wireJson.encodeToString(DurableExecutionInvocationOutput.serializer(), this).encodeToByteArray().size <= MAX_RESPONSE_BYTES
 
 /** State shared by every [DurableContext] of one invocation. */
 internal class Execution(
@@ -101,15 +128,7 @@ internal class Execution(
     /** Persists [update] and returns the operation as the service now records it. */
     suspend fun checkpoint(update: OperationUpdate): Operation? {
         try {
-            // Not cancellable: a request cut off after the service accepted it would leave a spent token behind.
-            withContext(NonCancellable) {
-                mutex.withLock {
-                    val response = client.checkpoint(arn, checkpointToken, listOf(update))
-                    response.checkpointToken?.let { checkpointToken = it }
-                    val changes = merge(response.newExecutionState)
-                    if (plugins.isNotEmpty()) announce(update, changes)
-                }
-            }
+            send(update)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -118,6 +137,19 @@ internal class Execution(
             awaitCancellation()
         }
         return operations[update.id]
+    }
+
+    /** Persists [update], throwing what the checkpoint API throws. */
+    suspend fun send(update: OperationUpdate) {
+        // Not cancellable: a request cut off after the service accepted it would leave a spent token behind.
+        withContext(NonCancellable) {
+            mutex.withLock {
+                val response = client.checkpoint(arn, checkpointToken, listOf(update))
+                response.checkpointToken?.let { checkpointToken = it }
+                val changes = merge(response.newExecutionState)
+                if (plugins.isNotEmpty()) announce(update, changes)
+            }
+        }
     }
 
     /**

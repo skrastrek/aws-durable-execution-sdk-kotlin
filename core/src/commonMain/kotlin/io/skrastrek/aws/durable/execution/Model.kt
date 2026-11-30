@@ -1,5 +1,6 @@
 package io.skrastrek.aws.durable.execution
 
+import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -7,9 +8,6 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
-import kotlinx.serialization.json.JsonDecoder
-import kotlinx.serialization.json.double
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.roundToLong
 import kotlin.time.Instant
 
@@ -55,23 +53,22 @@ data class Operation(
     @SerialName("StepDetails") val stepDetails: StepDetails? = null,
     @SerialName("CallbackDetails") val callbackDetails: CallbackDetails? = null,
     @SerialName("ChainedInvokeDetails") val chainedInvokeDetails: ChainedInvokeDetails? = null,
-    @Serializable(with = TimestampSerializer::class) @SerialName("StartTimestamp") val startTimestamp: Instant? = null,
-    @Serializable(with = TimestampSerializer::class) @SerialName("EndTimestamp") val endTimestamp: Instant? = null,
+    // ISO-8601 strings on the invocation event (the default Instant serializer); the API client's Json reads its
+    // epoch seconds with EpochSecondsInstantSerializer.
+    @Contextual @SerialName("StartTimestamp") val startTimestamp: Instant? = null,
+    @Contextual @SerialName("EndTimestamp") val endTimestamp: Instant? = null,
 )
 
-/** ISO-8601 strings on the invocation event, epoch seconds in API responses. */
-internal object TimestampSerializer : KSerializer<Instant> {
-    override val descriptor = PrimitiveSerialDescriptor("Timestamp", PrimitiveKind.STRING)
+/** Timestamps as the Lambda API sends them: epoch seconds, with a fractional part. */
+internal object EpochSecondsInstantSerializer : KSerializer<Instant> {
+    override val descriptor = PrimitiveSerialDescriptor("EpochSecondsInstant", PrimitiveKind.DOUBLE)
 
     override fun serialize(
         encoder: Encoder,
         value: Instant,
-    ) = encoder.encodeString(value.toString())
+    ) = encoder.encodeDouble(value.toEpochMilliseconds() / 1000.0)
 
-    override fun deserialize(decoder: Decoder): Instant {
-        val value = (decoder as JsonDecoder).decodeJsonElement().jsonPrimitive
-        return if (value.isString) Instant.parse(value.content) else Instant.fromEpochMilliseconds((value.double * 1000).roundToLong())
-    }
+    override fun deserialize(decoder: Decoder): Instant = Instant.fromEpochMilliseconds((decoder.decodeDouble() * 1000).roundToLong())
 }
 
 @Serializable

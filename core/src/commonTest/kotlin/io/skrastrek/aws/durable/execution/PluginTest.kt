@@ -52,12 +52,12 @@ private class Faulty : DurableExecutionPlugin {
 
 class PluginTest {
     @Test
-    fun readsTimestampsFromTheEventAndTheApi() {
+    fun readsIsoTimestampsFromTheEventAndEpochSecondsFromTheApi() {
         val event = """{"Id":"a","Type":"WAIT","Status":"STARTED","StartTimestamp":"2026-11-30T10:00:00.5Z"}"""
         val api = """{"Id":"a","Type":"WAIT","Status":"STARTED","StartTimestamp":1796032800.5}"""
         val expected = kotlin.time.Instant.parse("2026-11-30T10:00:00.5Z")
 
-        assertEquals(expected, wireJson.decodeFromString(Operation.serializer(), event).startTimestamp)
+        assertEquals(expected, kotlinx.serialization.json.Json.decodeFromString(Operation.serializer(), event).startTimestamp)
         assertEquals(expected, wireJson.decodeFromString(Operation.serializer(), api).startTimestamp)
     }
 
@@ -183,6 +183,28 @@ class PluginTest {
                 ),
                 recorder.lines,
             )
+        }
+
+    @Test
+    fun invocationEndSeesTheErrorOfAFailureTooLargeForTheResponse() =
+        runTest {
+            var ended: InvocationEndInfo? = null
+            val plugin =
+                object : DurableExecutionPlugin {
+                    override fun onInvocationEnd(info: InvocationEndInfo) {
+                        ended = info
+                    }
+                }
+            val message = "x".repeat(6 * 1024 * 1024)
+
+            val output =
+                FakeDurableExecutionService().invoke<String?, String?>(string, string, plugins = listOf(plugin)) { _, _ ->
+                    error(message)
+                }
+
+            assertEquals(DurableExecutionInvocationOutput(InvocationStatus.FAILED), output)
+            assertEquals(InvocationEndStatus.FAILED, ended?.status)
+            assertEquals(message, ended?.executionError?.errorMessage)
         }
 
     @Test

@@ -1,0 +1,38 @@
+package io.skrastrek.aws.durable.execution
+
+import kotlin.time.Duration
+
+// Overloads that serialize with kotlinx.serialization and [durableJson].
+
+suspend inline fun <reified T> DurableContext.step(
+    name: String? = null,
+    retryStrategy: RetryStrategy = RetryStrategy.Default,
+    semantics: StepSemantics = StepSemantics.AT_LEAST_ONCE_PER_RETRY,
+    noinline block: suspend StepScope.() -> T,
+): T = step(name, jsonSerdes(), retryStrategy, semantics, block)
+
+suspend inline fun <reified T> DurableContext.runInChildContext(
+    name: String? = null,
+    noinline block: suspend DurableContext.() -> T,
+): T = runInChildContext(name, jsonSerdes(), block)
+
+suspend inline fun <reified T> DurableContext.createCallback(
+    name: String? = null,
+    timeout: Duration? = null,
+    heartbeatTimeout: Duration? = null,
+): DurableCallback<T> = createCallback(name, jsonSerdes(), timeout, heartbeatTimeout)
+
+suspend inline fun <reified T> DurableContext.waitForCallback(
+    name: String? = null,
+    timeout: Duration? = null,
+    heartbeatTimeout: Duration? = null,
+    retryStrategy: RetryStrategy = RetryStrategy.Default,
+    noinline submitter: suspend StepScope.(callbackId: String) -> Unit,
+): T = waitForCallback(name, jsonSerdes(), timeout, heartbeatTimeout, retryStrategy, submitter)
+
+suspend inline fun <reified I, reified O> DurableContext.invoke(
+    functionName: String,
+    input: I,
+    name: String? = null,
+    tenantId: String? = null,
+): O = invoke(functionName, input, jsonSerdes(), jsonSerdes(), name, tenantId)

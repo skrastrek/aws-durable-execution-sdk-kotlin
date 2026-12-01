@@ -9,6 +9,7 @@ import io.skrastrek.aws.durable.execution.DurableExecutionClient
 import io.skrastrek.aws.durable.execution.DurableExecutionInvocationInput
 import io.skrastrek.aws.durable.execution.DurableExecutionInvocationOutput
 import io.skrastrek.aws.durable.execution.DurableExecutionPlugin
+import io.skrastrek.aws.durable.execution.DurableLogSink
 import io.skrastrek.aws.durable.execution.ErrorObject
 import io.skrastrek.aws.durable.execution.ExecutionDetails
 import io.skrastrek.aws.durable.execution.ExecutionState
@@ -61,11 +62,12 @@ class LocalDurableExecutionService(
         outputSerdes: Serdes<O>,
         logDuringReplay: Boolean = false,
         plugins: List<DurableExecutionPlugin> = emptyList(),
+        logSink: DurableLogSink = DurableLogSink.Stdout,
         handler: suspend (I, DurableContext) -> O,
     ): DurableExecutionInvocationOutput {
         val input = input()
         updatedOperationIds.clear()
-        return runDurableExecution(input, this, inputSerdes, outputSerdes, logDuringReplay, plugins, "request", handler)
+        return runDurableExecution(input, this, inputSerdes, outputSerdes, logDuringReplay, plugins, "request", logSink, handler)
     }
 
     /** The operation named [name]; fails unless exactly one has that name. */

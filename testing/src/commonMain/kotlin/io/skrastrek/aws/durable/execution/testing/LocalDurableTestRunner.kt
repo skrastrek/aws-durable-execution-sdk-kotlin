@@ -2,6 +2,7 @@ package io.skrastrek.aws.durable.execution.testing
 
 import io.skrastrek.aws.durable.execution.DurableContext
 import io.skrastrek.aws.durable.execution.DurableExecutionPlugin
+import io.skrastrek.aws.durable.execution.DurableLogSink
 import io.skrastrek.aws.durable.execution.ErrorObject
 import io.skrastrek.aws.durable.execution.InvocationStatus
 import io.skrastrek.aws.durable.execution.Operation
@@ -25,6 +26,7 @@ class LocalDurableTestRunner<I, O>(
     private val outputSerdes: Serdes<O>,
     private val logDuringReplay: Boolean = false,
     private val plugins: List<DurableExecutionPlugin> = emptyList(),
+    private val logSink: DurableLogSink = DurableLogSink.Stdout,
     private val handler: suspend (input: I, context: DurableContext) -> O,
 ) {
     private val invokeStubs = mutableMapOf<String, suspend (String?) -> String?>()
@@ -66,7 +68,7 @@ class LocalDurableTestRunner<I, O>(
     /** Invokes the current execution until it completes or waits on a callback. */
     suspend fun resume(maxInvocations: Int = 1000): TestResult<O> {
         repeat(maxInvocations) { i ->
-            val output = service.invoke(inputSerdes, outputSerdes, logDuringReplay, plugins, handler)
+            val output = service.invoke(inputSerdes, outputSerdes, logDuringReplay, plugins, logSink, handler)
             if (output.status != InvocationStatus.PENDING || !advance()) {
                 // A result too large for the response is checkpointed on the execution instead.
                 val payload = output.result?.takeIf { it.isNotEmpty() } ?: execution()?.result

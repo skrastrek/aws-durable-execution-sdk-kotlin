@@ -28,10 +28,9 @@ kotlin {
         }
     }
 
-    // AWS Lambda runs on x86_64 and arm64 Linux. macosArm64 lets the native tests run on a Mac.
+    // The Lambda runtimes: the JVM, and provided.al2023 on x86_64 and arm64.
     linuxX64()
     linuxArm64()
-    macosArm64()
 
     compilerOptions {
         freeCompilerArgs.add("-Xexpect-actual-classes")

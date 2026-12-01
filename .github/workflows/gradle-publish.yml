@@ -23,8 +23,7 @@ on:
 jobs:
   publish:
     name: Publish
-    # macOS: the only host that builds every target, macosArm64 included.
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:

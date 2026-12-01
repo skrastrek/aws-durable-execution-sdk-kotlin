@@ -83,7 +83,7 @@ class LocalDurableTestRunnerTest {
             val result = runner.runUntilComplete("")
 
             assertEquals(InvocationStatus.FAILED, result.status)
-            assertEquals("InvokeException", result.error?.errorType)
+            assertEquals("IllegalStateException", result.error?.errorType)
         }
 
     @Test

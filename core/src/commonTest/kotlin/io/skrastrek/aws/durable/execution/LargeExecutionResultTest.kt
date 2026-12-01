@@ -35,7 +35,7 @@ class LargeExecutionResultTest {
             assertEquals(DurableExecutionInvocationOutput(InvocationStatus.FAILED), output)
             val update = service.updates.single()
             assertEquals(OperationAction.FAIL, update.action)
-            assertEquals(ErrorObject("IllegalStateException", large), update.error)
+            assertEquals("IllegalStateException" to large, update.error?.errorType to update.error?.errorMessage)
         }
 
     @Test

@@ -32,6 +32,8 @@ Each operation takes a `Serdes` for its result; the overloads without one use ko
 
 Operations must start in the same order on every invocation, and code that is not deterministic (time, randomness, I/O) belongs in a `step`. Starting a different operation at a position that already has a checkpoint fails the execution with `NonDeterministicExecutionException`.
 
+A failure is checkpointed as an `ErrorObject` with the exception's simple class name, message and stack trace. A failed operation throws a `DurableOperationException` (`StepException`, `ChildContextException`, `CallbackException`, `InvokeException`) whose `error` is the error its checkpoint recorded; rethrown, it keeps that error rather than being recorded as itself. A `CancellationException` from your own code, such as a `withTimeout` inside a step, is an ordinary failure; once the execution has to wait, the SDK cancels the handler, and no operation starts after that, even if the handler catches the cancellation.
+
 `context.logger` logs through [kotlin-logging](https://github.com/oshai/kotlin-logging) under the logger name `DURABLE_LOGGER_NAME`, so your logging setup decides the format: SLF4J on the JVM, `KotlinLoggingConfiguration.direct` on Kotlin/Native. Each event carries `executionArn`, `requestId` and, inside a step, `operationId`, `operationName` and `attempt` as its payload; `warn` and `error` take an optional exception. Events are dropped while replaying, unless the execution runs with `logDuringReplay = true`. Replay ends once the handler has reached every operation checkpointed in earlier invocations, or a new one; `context.isReplaying` says which.
 
 `context.requestId` is the Lambda request id of the current invocation.

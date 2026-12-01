@@ -7,6 +7,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -283,6 +285,9 @@ internal class Execution(
         try {
             return block().also { outcome = UserFunctionOutcome.SUCCEEDED }
         } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            outcome = UserFunctionOutcome.FAILED
+            error = e
             throw e
         } catch (e: Throwable) {
             outcome = UserFunctionOutcome.FAILED
@@ -294,12 +299,16 @@ internal class Execution(
     }
 }
 
-/** [runCatching] that lets cancellation through, so a cancelled coroutine stays cancelled. */
-internal inline fun <T> catching(block: () -> T): Result<T> =
+/**
+ * [runCatching] that lets cancellation through, so a cancelled coroutine stays cancelled. A [CancellationException]
+ * while the coroutine is still active, such as a `withTimeout` inside a step, is an ordinary failure.
+ */
+internal suspend inline fun <T> catching(block: () -> T): Result<T> =
     try {
         Result.success(block())
     } catch (e: CancellationException) {
-        throw e
+        currentCoroutineContext().ensureActive()
+        Result.failure(e)
     } catch (e: Throwable) {
         Result.failure(e)
     }
@@ -311,4 +320,11 @@ internal class Suspension : AbstractCoroutineContextElement(Suspension) {
     companion object Key : CoroutineContext.Key<Suspension>
 }
 
-internal fun Throwable.toErrorObject() = ErrorObject(errorType = this::class.simpleName, errorMessage = message)
+/** A failed durable operation keeps the error its checkpoint recorded, rather than being re-wrapped as its exception. */
+internal fun Throwable.toErrorObject(): ErrorObject =
+    (this as? DurableOperationException)?.error
+        ?: ErrorObject(
+            errorType = this::class.simpleName,
+            errorMessage = message,
+            stackTrace = stackTraceToString().lines().map { it.trim() }.filter { it.isNotEmpty() },
+        )

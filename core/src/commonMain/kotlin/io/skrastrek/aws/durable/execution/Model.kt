@@ -4,7 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
-// The invocation event and response of a durable function, field names as in the Lambda service model.
+// The invocation event and response of a durable function, field names as in the Lambda service model. The update-side
+// types are built by the SDK and handed to the client, so they carry no wire format of their own.
 
 /** The event Lambda sends to a durable function. */
 @Serializable
@@ -108,61 +109,47 @@ data class ErrorObject(
     @SerialName("StackTrace") val stackTrace: List<String>? = null,
 )
 
-@Serializable
 data class OperationUpdate(
-    @SerialName("Id") val id: String,
-    @SerialName("ParentId") val parentId: String? = null,
-    @SerialName("Name") val name: String? = null,
-    @SerialName("Type") val type: OperationType,
-    @SerialName("SubType") val subType: String? = null,
-    @SerialName("Action") val action: OperationAction,
-    @SerialName("Payload") val payload: String? = null,
-    @SerialName("Error") val error: ErrorObject? = null,
-    @SerialName("ContextOptions") val contextOptions: ContextOptions? = null,
-    @SerialName("StepOptions") val stepOptions: StepOptions? = null,
-    @SerialName("WaitOptions") val waitOptions: WaitOptions? = null,
-    @SerialName("CallbackOptions") val callbackOptions: CallbackOptions? = null,
-    @SerialName("ChainedInvokeOptions") val chainedInvokeOptions: ChainedInvokeOptions? = null,
+    val id: String,
+    val parentId: String? = null,
+    val name: String? = null,
+    val type: OperationType,
+    val subType: String? = null,
+    val action: OperationAction,
+    val payload: String? = null,
+    val error: ErrorObject? = null,
+    val contextOptions: ContextOptions? = null,
+    val stepOptions: StepOptions? = null,
+    val waitOptions: WaitOptions? = null,
+    val callbackOptions: CallbackOptions? = null,
+    val chainedInvokeOptions: ChainedInvokeOptions? = null,
 )
 
-@Serializable
 enum class OperationAction { START, SUCCEED, FAIL, RETRY, CANCEL }
 
-@Serializable
 data class ContextOptions(
-    @SerialName("ReplayChildren") val replayChildren: Boolean,
+    val replayChildren: Boolean,
 )
 
-@Serializable
 data class StepOptions(
-    @SerialName("NextAttemptDelaySeconds") val nextAttemptDelaySeconds: Int,
+    val nextAttemptDelaySeconds: Int,
 )
 
-@Serializable
 data class WaitOptions(
-    @SerialName("WaitSeconds") val waitSeconds: Int,
+    val waitSeconds: Int,
 )
 
-@Serializable
 data class CallbackOptions(
-    @SerialName("TimeoutSeconds") val timeoutSeconds: Int? = null,
-    @SerialName("HeartbeatTimeoutSeconds") val heartbeatTimeoutSeconds: Int? = null,
+    val timeoutSeconds: Int? = null,
+    val heartbeatTimeoutSeconds: Int? = null,
 )
 
-@Serializable
 data class ChainedInvokeOptions(
-    @SerialName("FunctionName") val functionName: String,
-    @SerialName("TenantId") val tenantId: String? = null,
+    val functionName: String,
+    val tenantId: String? = null,
 )
 
-@Serializable
-data class CheckpointDurableExecutionRequest(
-    @SerialName("CheckpointToken") val checkpointToken: String,
-    @SerialName("Updates") val updates: List<OperationUpdate>,
-)
-
-@Serializable
 data class CheckpointDurableExecutionResponse(
-    @SerialName("CheckpointToken") val checkpointToken: String? = null,
-    @SerialName("NewExecutionState") val newExecutionState: ExecutionState = ExecutionState(),
+    val checkpointToken: String? = null,
+    val newExecutionState: ExecutionState = ExecutionState(),
 )

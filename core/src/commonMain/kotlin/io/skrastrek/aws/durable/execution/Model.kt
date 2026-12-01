@@ -1,7 +1,12 @@
 package io.skrastrek.aws.durable.execution
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlin.time.Instant
 
 // The invocation event and response of a durable function, field names as in the Lambda service model. The update-side
@@ -47,9 +52,23 @@ data class Operation(
     @SerialName("StepDetails") val stepDetails: StepDetails? = null,
     @SerialName("CallbackDetails") val callbackDetails: CallbackDetails? = null,
     @SerialName("ChainedInvokeDetails") val chainedInvokeDetails: ChainedInvokeDetails? = null,
-    @SerialName("StartTimestamp") val startTimestamp: Instant? = null,
-    @SerialName("EndTimestamp") val endTimestamp: Instant? = null,
+    @SerialName("StartTimestamp") val startTimestamp: EpochMillis? = null,
+    @SerialName("EndTimestamp") val endTimestamp: EpochMillis? = null,
 )
+
+// Lambda sends an operation's timestamps as epoch milliseconds, not the ISO string Instant's default serializer reads.
+private typealias EpochMillis = @Serializable(with = EpochMillisSerializer::class) Instant
+
+private object EpochMillisSerializer : KSerializer<Instant> {
+    override val descriptor = PrimitiveSerialDescriptor("io.skrastrek.aws.durable.execution.EpochMillis", PrimitiveKind.LONG)
+
+    override fun serialize(
+        encoder: Encoder,
+        value: Instant,
+    ) = encoder.encodeLong(value.toEpochMilliseconds())
+
+    override fun deserialize(decoder: Decoder) = Instant.fromEpochMilliseconds(decoder.decodeLong())
+}
 
 @Serializable
 enum class OperationType { EXECUTION, CONTEXT, STEP, WAIT, CALLBACK, CHAINED_INVOKE }

@@ -53,8 +53,8 @@ private class Faulty : DurableExecutionPlugin {
 
 class PluginTest {
     @Test
-    fun readsIsoTimestampsFromTheEvent() {
-        val event = """{"Id":"a","Type":"WAIT","Status":"STARTED","StartTimestamp":"2026-11-30T10:00:00.5Z"}"""
+    fun readsEpochMillisTimestampsFromTheEvent() {
+        val event = """{"Id":"a","Type":"WAIT","Status":"STARTED","StartTimestamp":1796032800500}"""
 
         assertEquals(
             kotlin.time.Instant.parse("2026-11-30T10:00:00.5Z"),

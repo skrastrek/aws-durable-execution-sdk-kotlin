@@ -3,6 +3,8 @@ import org.gradle.api.tasks.testing.logging.TestLogEvent.PASSED
 import org.gradle.api.tasks.testing.logging.TestLogEvent.SKIPPED
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
+import org.jetbrains.kotlin.gradle.targets.js.yarn.YarnPlugin
+import org.jetbrains.kotlin.gradle.targets.js.yarn.YarnRootExtension
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
@@ -82,6 +84,12 @@ tasks.withType<AbstractArchiveTask>().configureEach {
     dirPermissions {
         unix("755")
     }
+}
+
+// ktor-client-js 3.6.2 pins ws 8.20.1, which has a high-severity advisory fixed in 8.21.0.
+// Remove once a ktor release depends on a fixed ws.
+rootProject.plugins.withType<YarnPlugin> {
+    rootProject.the<YarnRootExtension>().resolution("ws", "^8.21.0")
 }
 
 ktlint {

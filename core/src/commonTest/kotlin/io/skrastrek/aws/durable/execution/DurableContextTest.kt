@@ -92,8 +92,11 @@ class DurableContextTest {
                 }
 
             assertEquals(FAILED, output.status)
-            assertEquals(ErrorObject("StepException", "boom"), output.error)
-            assertEquals(ErrorObject("TransientError", "boom"), service.updates.last { it.action == FAIL }.error)
+            // The execution fails with the step's own error, stack trace included, not a re-wrapped StepException.
+            val stepError = service.updates.last { it.action == FAIL }.error
+            assertEquals("TransientError" to "boom", stepError?.errorType to stepError?.errorMessage)
+            assertTrue(stepError?.stackTrace.orEmpty().isNotEmpty())
+            assertEquals(stepError, output.error)
         }
 
     @Test
@@ -274,7 +277,7 @@ class DurableContextTest {
             assertEquals(OperationStatus.FAILED, service.named("approval").status)
             // Replaying the failed context raises the same error without running anything.
             assertEquals(
-                DurableExecutionInvocationOutput(SUCCEEDED, "\"recovered: CallbackException\""),
+                DurableExecutionInvocationOutput(SUCCEEDED, "\"recovered: RejectedError\""),
                 service.invoke(string, string, handler = handler),
             )
             assertEquals(1, submitted.size)
@@ -295,7 +298,7 @@ class DurableContextTest {
 
             service.complete(service.named("call").id, OperationStatus.FAILED, error = ErrorObject("Boom", "target failed"))
             val output = service.invoke(string, string, handler = handler)
-            assertEquals(ErrorObject("InvokeException", "target failed"), output.error)
+            assertEquals(ErrorObject("Boom", "target failed"), output.error)
         }
 
     @Test

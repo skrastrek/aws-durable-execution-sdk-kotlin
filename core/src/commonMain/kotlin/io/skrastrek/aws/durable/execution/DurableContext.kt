@@ -15,6 +15,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
@@ -243,6 +245,14 @@ class DurableContext internal constructor(
 
         // Replay the items the batch completed with; their checkpoints hold the results.
         if (summary != null) {
+            if (summary.statuses.size != items.size) {
+                execution.fail(
+                    NonDeterministicExecutionException(
+                        "Non-deterministic execution at operation ${slot.id}: " +
+                            "the batch completed with ${summary.statuses.size} items, the handler now has ${items.size}",
+                    ),
+                )
+            }
             val all =
                 summary.statuses.mapIndexed { i, status ->
                     if (status == BatchItemStatus.STARTED) {
@@ -360,6 +370,8 @@ class DurableContext internal constructor(
         name: String?,
         subType: String?,
     ): Slot {
+        // A handler that caught its own cancellation must not start, or checkpoint, another operation.
+        currentCoroutineContext().ensureActive()
         val id = operationId(parentId, ++counter)
         val op = execution.operations[id]
         if (op != null && (op.type != type || op.name != name)) {

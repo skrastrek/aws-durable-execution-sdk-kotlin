@@ -11,6 +11,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -88,11 +89,14 @@ private suspend fun Execution.toResponse(output: DurableExecutionInvocationOutpu
     return DurableExecutionInvocationOutput(output.status, result = if (succeeded) "" else null)
 }
 
+/** The response as the runtime writes it: nulls omitted. */
+private val responseJson = Json { explicitNulls = false }
+
 /** Lambda's 6 MB response limit, less the 50-byte margin the other SDKs keep. Measured on the whole response. */
 private const val MAX_RESPONSE_BYTES = 6 * 1024 * 1024 - 50
 
 private fun DurableExecutionInvocationOutput.fitsLambdaResponse() =
-    wireJson.encodeToString(DurableExecutionInvocationOutput.serializer(), this).encodeToByteArray().size <= MAX_RESPONSE_BYTES
+    responseJson.encodeToString(DurableExecutionInvocationOutput.serializer(), this).encodeToByteArray().size <= MAX_RESPONSE_BYTES
 
 /** State shared by every [DurableContext] of one invocation. */
 internal class Execution(

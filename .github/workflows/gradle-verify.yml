@@ -34,7 +34,7 @@ jobs:
         id: gradle-ktlint-check
         run: ./gradlew ktlintCheck
 
-      # Runs the JVM, linuxX64 and js tests. macosArm64 tests need a macOS host and are skipped here.
+      # Runs the JVM and linuxX64 tests. macosArm64 tests need a macOS host and are skipped here.
       - name: Gradle test
         id: gradle-test
         run: ./gradlew allTests

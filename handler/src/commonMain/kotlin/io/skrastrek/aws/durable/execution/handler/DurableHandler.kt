@@ -5,7 +5,6 @@ import io.skrastrek.aws.durable.execution.DurableExecutionClient
 import io.skrastrek.aws.durable.execution.DurableExecutionInvocationInput
 import io.skrastrek.aws.durable.execution.DurableExecutionInvocationOutput
 import io.skrastrek.aws.durable.execution.DurableExecutionPlugin
-import io.skrastrek.aws.durable.execution.DurableLogSink
 import io.skrastrek.aws.durable.execution.LambdaDurableExecutionClient
 import io.skrastrek.aws.durable.execution.Serdes
 import io.skrastrek.aws.durable.execution.runDurableExecution
@@ -39,9 +38,6 @@ interface DurableHandler<I, O> : SuspendingRequestHandler<DurableExecutionInvoca
     /** Observe the execution, for tracing, metrics or logging. */
     val plugins: List<DurableExecutionPlugin> get() = emptyList()
 
-    /** Where [DurableContext.logger] writes. */
-    val logSink: DurableLogSink get() = DurableLogSink.Stdout
-
     suspend fun handle(
         input: I,
         context: DurableContext,
@@ -62,7 +58,6 @@ interface DurableHandler<I, O> : SuspendingRequestHandler<DurableExecutionInvoca
             logDuringReplay = logDuringReplay,
             plugins = plugins,
             requestId = context.awsRequestId,
-            logSink = logSink,
             handler = ::handle,
         )
 }

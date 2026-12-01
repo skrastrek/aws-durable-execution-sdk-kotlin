@@ -32,7 +32,7 @@ Each operation takes a `Serdes` for its result; the overloads without one use ko
 
 Operations must start in the same order on every invocation, and code that is not deterministic (time, randomness, I/O) belongs in a `step`. Starting a different operation at a position that already has a checkpoint fails the execution with `NonDeterministicExecutionException`.
 
-`context.logger` drops records while replaying, unless the execution runs with `logDuringReplay = true`. Replay ends once the handler has reached every operation checkpointed in earlier invocations, or a new one; `context.isReplaying` says which. Each record carries the execution ARN, the Lambda request id and, inside a step, the step's id, name and attempt. By default it is written to stdout as one JSON object per line, from which Lambda's JSON log format reads `level` and `timestamp`. Pass a `DurableLogSink` to `runDurableExecution(..., logSink = ...)` to send records to your own logging.
+`context.logger` logs through [kotlin-logging](https://github.com/oshai/kotlin-logging) under the logger name `DURABLE_LOGGER_NAME`, so your logging setup decides the format: SLF4J on the JVM, `KotlinLoggingConfiguration.direct` on Kotlin/Native. Each event carries `executionArn`, `requestId` and, inside a step, `operationId`, `operationName` and `attempt` as its payload; `warn` and `error` take an optional exception. Events are dropped while replaying, unless the execution runs with `logDuringReplay = true`. Replay ends once the handler has reached every operation checkpointed in earlier invocations, or a new one; `context.isReplaying` says which.
 
 `context.requestId` is the Lambda request id of the current invocation.
 
@@ -63,7 +63,7 @@ object Greeter : DurableHandler<String, String> {
 }
 ```
 
-Override `durableExecutionClient`, `logDuringReplay`, `plugins` or `logSink` to change what `runDurableExecution` gets; each defaults as it does there, the client to `LambdaDurableExecutionClient.fromEnvironment()`.
+Override `durableExecutionClient`, `logDuringReplay` or `plugins` to change what `runDurableExecution` gets; each defaults as it does there, the client to `LambdaDurableExecutionClient.fromEnvironment()`.
 
 ## Testing
 

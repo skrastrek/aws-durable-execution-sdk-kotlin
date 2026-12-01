@@ -32,6 +32,8 @@ Each operation takes a `Serdes` for its result; the overloads without one use ko
 
 Operations must start in the same order on every invocation, and code that is not deterministic (time, randomness, I/O) belongs in a `step`. Starting a different operation at a position that already has a checkpoint fails the execution with `NonDeterministicExecutionException`.
 
+A failure is checkpointed as an `ErrorObject` with the exception's simple class name, message and stack trace. A failed operation throws a `DurableOperationException` (`StepException`, `ChildContextException`, `CallbackException`, `InvokeException`) whose `error` is the error its checkpoint recorded; rethrown, it keeps that error rather than being recorded as itself. A `CancellationException` from your own code, such as a `withTimeout` inside a step, is an ordinary failure; once the execution has to wait, the SDK cancels the handler, and no operation starts after that, even if the handler catches the cancellation.
+
 `context.logger` logs through [kotlin-logging](https://github.com/oshai/kotlin-logging) under the logger name `DURABLE_LOGGER_NAME`, so your logging setup decides the format: SLF4J on the JVM, `KotlinLoggingConfiguration.direct` on Kotlin/Native. Each event carries `executionArn`, `requestId` and, inside a step, `operationId`, `operationName` and `attempt` as its payload; `warn` and `error` take an optional exception. Events are dropped while replaying, unless the execution runs with `logDuringReplay = true`. Replay ends once the handler has reached every operation checkpointed in earlier invocations, or a new one; `context.isReplaying` says which.
 
 `context.requestId` is the Lambda request id of the current invocation.
@@ -46,6 +48,8 @@ val output: DurableExecutionInvocationOutput =
 ```
 
 A result or error too large for Lambda's 6 MB response is checkpointed on the execution instead, and the response carries none.
+
+A failed call to the durable execution API is classified as the AWS SDKs do: throttling (429), a stale checkpoint token, 5xx and unknown errors are thrown, so Lambda retries the invocation; any other 4xx, or a KMS error, fails the execution with the service's error code, since a retry would fail the same way. A step result over the service's 256 KB checkpoint limit is such an error.
 
 `LambdaDurableExecutionClient.fromEnvironment()` calls the Lambda API through the [AWS SDK for Kotlin](https://github.com/awslabs/aws-sdk-kotlin) in the function's region, with the default credential chain. Set `AWS_ENDPOINT_URL_LAMBDA` to use another endpoint, or pass your own `LambdaClient` to `LambdaDurableExecutionClient`. On Kotlin/Native it uses the same HTTP and TLS stack as the function's other AWS SDK clients, so the two link into one binary. The function's role needs `lambda:CheckpointDurableExecution` and `lambda:GetDurableExecutionState`.
 

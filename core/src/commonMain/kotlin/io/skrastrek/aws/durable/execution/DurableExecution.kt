@@ -7,6 +7,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,7 +26,8 @@ import kotlin.coroutines.CoroutineContext
  * Call it from a single-threaded context, such as the runtime's `runBlocking`: `parallel` and `map` branches share the
  * execution's state without locks. `DurableHandler` runs it that way.
  *
- * Exceptions from the checkpoint API are thrown, so Lambda retries the invocation.
+ * A retryable failure of the durable execution API is thrown, so Lambda retries the invocation; a [DurableApiException]
+ * that is not retryable fails the execution instead.
  */
 suspend fun <I, O> runDurableExecution(
     input: DurableExecutionInvocationInput,
@@ -38,7 +41,12 @@ suspend fun <I, O> runDurableExecution(
     handler: suspend (input: I, context: DurableContext) -> O,
 ): DurableExecutionInvocationOutput {
     val execution = Execution(input.durableExecutionArn, input.checkpointToken, client, logDuringReplay, plugins, requestId)
-    execution.load(input.initialExecutionState)
+    try {
+        execution.load(input.initialExecutionState)
+    } catch (e: DurableApiException) {
+        if (e.retryable) throw e
+        return DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = e.toApiErrorObject())
+    }
     val isFirstInvocation = !execution.replaying
     execution.startInvocation(isFirstInvocation, input.updatedOperationIds.toSet())
     val (output, response) =
@@ -46,6 +54,12 @@ suspend fun <I, O> runDurableExecution(
             val output = runHandler(execution, inputSerdes, outputSerdes, handler)
             output to execution.toResponse(output)
         }.getOrElse {
+            if (it is DurableApiException && !it.retryable) {
+                // A new invocation would fail the same way, e.g. a step result over the checkpoint size limit.
+                val failed = DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = it.toApiErrorObject())
+                execution.endInvocation(isFirstInvocation, InvocationEndStatus.FAILED, failed.error)
+                return failed
+            }
             execution.endInvocation(isFirstInvocation, InvocationEndStatus.RETRYING, it.toErrorObject())
             throw it
         }
@@ -73,6 +87,8 @@ private suspend fun <I, O> runHandler(
             execution.termination.onAwait { it }
         }.also { user.cancel() }
     }
+
+private fun DurableApiException.toApiErrorObject() = ErrorObject(errorType = errorCode ?: "DurableApiException", errorMessage = message)
 
 /** [output] as Lambda can return it: an outcome too large for the response is checkpointed instead. */
 private suspend fun Execution.toResponse(output: DurableExecutionInvocationOutput): DurableExecutionInvocationOutput {
@@ -286,6 +302,9 @@ internal class Execution(
         try {
             return block().also { outcome = UserFunctionOutcome.SUCCEEDED }
         } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            outcome = UserFunctionOutcome.FAILED
+            error = e
             throw e
         } catch (e: Throwable) {
             outcome = UserFunctionOutcome.FAILED
@@ -297,12 +316,16 @@ internal class Execution(
     }
 }
 
-/** [runCatching] that lets cancellation through, so a cancelled coroutine stays cancelled. */
-internal inline fun <T> catching(block: () -> T): Result<T> =
+/**
+ * [runCatching] that lets cancellation through, so a cancelled coroutine stays cancelled. A [CancellationException]
+ * while the coroutine is still active, such as a `withTimeout` inside a step, is an ordinary failure.
+ */
+internal suspend inline fun <T> catching(block: () -> T): Result<T> =
     try {
         Result.success(block())
     } catch (e: CancellationException) {
-        throw e
+        currentCoroutineContext().ensureActive()
+        Result.failure(e)
     } catch (e: Throwable) {
         Result.failure(e)
     }
@@ -314,4 +337,11 @@ internal class Suspension : AbstractCoroutineContextElement(Suspension) {
     companion object Key : CoroutineContext.Key<Suspension>
 }
 
-internal fun Throwable.toErrorObject() = ErrorObject(errorType = this::class.simpleName, errorMessage = message)
+/** A failed durable operation keeps the error its checkpoint recorded, rather than being re-wrapped as its exception. */
+internal fun Throwable.toErrorObject(): ErrorObject =
+    (this as? DurableOperationException)?.error
+        ?: ErrorObject(
+            errorType = this::class.simpleName,
+            errorMessage = message,
+            stackTrace = stackTraceToString().lines().map { it.trim() }.filter { it.isNotEmpty() },
+        )

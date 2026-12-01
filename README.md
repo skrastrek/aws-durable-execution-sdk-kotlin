@@ -1,5 +1,5 @@
 # aws-durable-execution-sdk-kotlin
-Kotlin Multiplatform SDK for [AWS Lambda durable functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html). Targets: `jvm`, `linuxX64`, `linuxArm64`, `macosArm64`.
+Kotlin Multiplatform SDK for [AWS Lambda durable functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html). Targets: `jvm`, `linuxX64`, `linuxArm64`.
 
 A durable function checkpoints each operation through the Lambda durable execution API. When the function is invoked again (after a wait, a retry delay or a callback), the SDK replays the checkpointed results instead of running the operations again.
 

@@ -1,7 +1,10 @@
 package io.skrastrek.aws.durable.execution
 
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlin.jvm.JvmOverloads
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -20,6 +23,8 @@ data class DurableLogRecord(
     val operationName: String?,
     /** The step attempt, 1 for the first; null outside a step. */
     val attempt: Int?,
+    /** The exception passed to [DurableLogger.warn] or [DurableLogger.error]. */
+    val error: Throwable? = null,
 )
 
 /** Where a [DurableLogger] writes. Route records into your own logging by passing one to `runDurableExecution`. */
@@ -44,17 +49,36 @@ class DurableLogger internal constructor(
 ) {
     fun info(message: String) = log(DurableLogLevel.INFO, message)
 
-    fun warn(message: String) = log(DurableLogLevel.WARN, message)
+    @JvmOverloads
+    fun warn(
+        message: String,
+        error: Throwable? = null,
+    ) = log(DurableLogLevel.WARN, message, error)
 
-    fun error(message: String) = log(DurableLogLevel.ERROR, message)
+    @JvmOverloads
+    fun error(
+        message: String,
+        error: Throwable? = null,
+    ) = log(DurableLogLevel.ERROR, message, error)
 
     private fun log(
         level: DurableLogLevel,
         message: String,
+        error: Throwable? = null,
     ) {
         if (execution.replaying && !execution.logDuringReplay) return
         val record =
-            DurableLogRecord(Clock.System.now(), level, message, execution.arn, execution.requestId, operationId, operationName, attempt)
+            DurableLogRecord(
+                Clock.System.now(),
+                level,
+                message,
+                execution.arn,
+                execution.requestId,
+                operationId,
+                operationName,
+                attempt,
+                error,
+            )
         // A broken sink must not fail the execution, as a plugin's exception does not.
         runCatching { execution.logSink.log(record) }
     }
@@ -70,4 +94,10 @@ internal fun DurableLogRecord.toJsonLine(): String =
         operationId?.let { put("operationId", it) }
         operationName?.let { put("operationName", it) }
         attempt?.let { put("attempt", it) }
+        // The shape Lambda reports a function error in.
+        error?.let { e ->
+            put("errorType", e::class.qualifiedName ?: e::class.simpleName)
+            e.message?.let { put("errorMessage", it) }
+            putJsonArray("stackTrace") { e.stackTraceToString().lines().filter { it.isNotBlank() }.forEach { add(it) } }
+        }
     }.toString()

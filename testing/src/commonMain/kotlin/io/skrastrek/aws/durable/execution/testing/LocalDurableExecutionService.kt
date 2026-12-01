@@ -1,33 +1,61 @@
-package io.skrastrek.aws.durable.execution
+package io.skrastrek.aws.durable.execution.testing
 
-import kotlin.test.assertEquals
+import io.skrastrek.aws.durable.execution.CallbackDetails
+import io.skrastrek.aws.durable.execution.ChainedInvokeDetails
+import io.skrastrek.aws.durable.execution.CheckpointDurableExecutionResponse
+import io.skrastrek.aws.durable.execution.ContextDetails
+import io.skrastrek.aws.durable.execution.DurableContext
+import io.skrastrek.aws.durable.execution.DurableExecutionClient
+import io.skrastrek.aws.durable.execution.DurableExecutionInvocationInput
+import io.skrastrek.aws.durable.execution.DurableExecutionInvocationOutput
+import io.skrastrek.aws.durable.execution.DurableExecutionPlugin
+import io.skrastrek.aws.durable.execution.ErrorObject
+import io.skrastrek.aws.durable.execution.ExecutionDetails
+import io.skrastrek.aws.durable.execution.ExecutionState
+import io.skrastrek.aws.durable.execution.Operation
+import io.skrastrek.aws.durable.execution.OperationAction
+import io.skrastrek.aws.durable.execution.OperationStatus
+import io.skrastrek.aws.durable.execution.OperationType
+import io.skrastrek.aws.durable.execution.OperationUpdate
+import io.skrastrek.aws.durable.execution.Serdes
+import io.skrastrek.aws.durable.execution.StepDetails
+import io.skrastrek.aws.durable.execution.runDurableExecution
 
-/** Applies checkpoints the way the Lambda service does, and lets tests complete operations between invocations. */
-class FakeDurableExecutionService(
+/**
+ * An in-memory durable execution service: applies checkpoints the way the Lambda service does, and lets tests
+ * complete operations between invocations. [LocalDurableTestRunner] drives it until the execution completes.
+ */
+class LocalDurableExecutionService(
     inputPayload: String? = null,
 ) : DurableExecutionClient {
     private val execution =
         Operation(
-            "execution",
+            EXECUTION_ID,
             type = OperationType.EXECUTION,
             status = OperationStatus.STARTED,
             executionDetails = ExecutionDetails(inputPayload),
         )
+
+    /** Every operation the execution checkpointed, by id, in the order they started. */
     val operations = linkedMapOf<String, Operation>()
+
+    /** Every update the execution checkpointed, in order. */
     val updates = mutableListOf<OperationUpdate>()
     private var token = 0
 
     /** The operations [complete] changed since the last invocation. */
     private val updatedOperationIds = mutableSetOf<String>()
 
+    /** The event Lambda would send for the next invocation. */
     fun input() =
         DurableExecutionInvocationInput(
             "arn:aws:lambda:eu-west-1:123456789012:function:f:\$LATEST/durable-execution/e/1",
             "token-$token",
-            ExecutionState(listOf(execution) + operations.values),
+            ExecutionState(listOf(execution) + operations.values.filter { it.id != EXECUTION_ID }),
             updatedOperationIds.toList(),
         )
 
+    /** Runs one invocation of [handler] against the current state. */
     suspend fun <I, O> invoke(
         inputSerdes: Serdes<I>,
         outputSerdes: Serdes<O>,
@@ -40,8 +68,10 @@ class FakeDurableExecutionService(
         return runDurableExecution(input, this, inputSerdes, outputSerdes, logDuringReplay, plugins, "request", handler)
     }
 
+    /** The operation named [name]; fails unless exactly one has that name. */
     fun named(name: String) = operations.values.single { it.name == name }
 
+    /** Sets the status (and for callbacks and chained invokes, the outcome) of operation [id], as the service would. */
     fun complete(
         id: String,
         status: OperationStatus,
@@ -69,12 +99,20 @@ class FakeDurableExecutionService(
             }
     }
 
+    /** Completes the callback whose id an external system would pass to `SendDurableExecutionCallbackSuccess`/`Failure`. */
+    fun completeCallback(
+        callbackId: String,
+        status: OperationStatus,
+        result: String? = null,
+        error: ErrorObject? = null,
+    ) = complete(operations.values.single { it.callbackDetails?.callbackId == callbackId }.id, status, result, error)
+
     override suspend fun checkpoint(
         durableExecutionArn: String,
         checkpointToken: String,
         updates: List<OperationUpdate>,
     ): CheckpointDurableExecutionResponse {
-        assertEquals("token-$token", checkpointToken)
+        check(checkpointToken == "token-$token") { "Expected checkpoint token token-$token, got $checkpointToken" }
         token++
         updates.forEach(::apply)
         this.updates += updates
@@ -131,5 +169,9 @@ class FakeDurableExecutionService(
                     old!!.copy(status = OperationStatus.CANCELLED)
                 }
             }
+    }
+
+    internal companion object {
+        const val EXECUTION_ID = "execution"
     }
 }

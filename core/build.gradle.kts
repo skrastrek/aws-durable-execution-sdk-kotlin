@@ -24,6 +24,7 @@ kotlin {
             implementation(libs.ktor.client.js)
         }
         commonTest.dependencies {
+            implementation(project(":testing"))
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)
         }

@@ -7,6 +7,7 @@ import io.skrastrek.aws.durable.execution.OperationAction.FAIL
 import io.skrastrek.aws.durable.execution.OperationAction.RETRY
 import io.skrastrek.aws.durable.execution.OperationAction.START
 import io.skrastrek.aws.durable.execution.OperationAction.SUCCEED
+import io.skrastrek.aws.durable.execution.testing.LocalDurableExecutionService
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -21,7 +22,7 @@ class DurableContextTest {
     @Test
     fun stepSucceedsAndReplaysWithoutRunning() =
         runTest {
-            val service = FakeDurableExecutionService("\"World\"")
+            val service = LocalDurableExecutionService("\"World\"")
             var runs = 0
             val handler: suspend (String?, DurableContext) -> String? = { input, context ->
                 context.step("greet") {
@@ -43,7 +44,7 @@ class DurableContextTest {
     @Test
     fun waitSuspendsUntilTheServiceCompletesIt() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 val value = context.step { "computed" }
                 context.wait(1.minutes, "pause")
@@ -60,7 +61,7 @@ class DurableContextTest {
     @Test
     fun failedStepIsRetriedAfterTheDelay() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val retry = RetryStrategy.exponentialBackoff(maxAttempts = 5, initialDelay = 2.seconds, backoffRate = 3.0, jitter = Jitter.NONE)
             val attempts = mutableListOf<Int>()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
@@ -84,7 +85,7 @@ class DurableContextTest {
     @Test
     fun stepFailsWhenRetriesAreExhausted() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val output =
                 service.invoke(string, string) { _, context ->
                     context.step<String>(retryStrategy = RetryStrategy.None) { throw TransientError("boom") }
@@ -98,7 +99,7 @@ class DurableContextTest {
     @Test
     fun failedStepRethrowsOnReplayWithoutRunning() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             var runs = 0
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 val message =
@@ -123,7 +124,7 @@ class DurableContextTest {
     @Test
     fun interruptedAtMostOnceStepFailsInsteadOfRunningAgain() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             // The first invocation dies after checkpointing START.
             service.invoke(string, string) { _, context -> context.step<String>("once") { error("crash") } }
             val started = service.named("once")
@@ -148,7 +149,7 @@ class DurableContextTest {
     @Test
     fun interruptedAtLeastOnceStepRunsAgainWithoutASecondStart() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             service.invoke(string, string) { _, context -> context.step<String>("again") { error("crash") } }
             val started = service.named("again")
             service.operations[started.id] = started.copy(status = OperationStatus.STARTED, stepDetails = null)
@@ -163,7 +164,7 @@ class DurableContextTest {
     @Test
     fun childContextOperationsHaveItsIdAsParent() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val output = service.invoke(string, string) { _, context -> context.runInChildContext("child") { step("inner") { "x" } } }
 
             assertEquals(DurableExecutionInvocationOutput(SUCCEEDED, "\"x\""), output)
@@ -176,7 +177,7 @@ class DurableContextTest {
     @Test
     fun largeChildResultIsRebuiltOnReplay() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             var bodyRuns = 0
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 val large =
@@ -201,7 +202,7 @@ class DurableContextTest {
     @Test
     fun differentOperationAtACheckpointedPositionFailsTheExecution() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             var stepRan = false
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 if (!context.isReplaying) {
@@ -235,7 +236,7 @@ class DurableContextTest {
     @Test
     fun callbackResultArrivesInALaterInvocation() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.createCallback<String>("approval", timeout = 5.seconds).await()
             }
@@ -251,7 +252,7 @@ class DurableContextTest {
     @Test
     fun waitForCallbackSubmitsTheCallbackIdAndRaisesItsFailure() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val submitted = mutableListOf<String>()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 try {
@@ -282,7 +283,7 @@ class DurableContextTest {
     @Test
     fun invokeCheckpointsTheInputAndReturnsTheResult() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.invoke<String, String>("echo", "ping", name = "call", tenantId = "tenant")
             }
@@ -300,7 +301,7 @@ class DurableContextTest {
     @Test
     fun waitForConditionChecksAgainWithTheLastStateUntilDone() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val checked = mutableListOf<Pair<Int, Int>>()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 val count =

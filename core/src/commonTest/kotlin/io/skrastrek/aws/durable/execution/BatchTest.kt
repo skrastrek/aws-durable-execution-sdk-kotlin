@@ -4,6 +4,7 @@ import io.skrastrek.aws.durable.execution.BatchItemStatus.FAILED
 import io.skrastrek.aws.durable.execution.BatchItemStatus.STARTED
 import io.skrastrek.aws.durable.execution.BatchItemStatus.SUCCEEDED
 import io.skrastrek.aws.durable.execution.InvocationStatus.PENDING
+import io.skrastrek.aws.durable.execution.testing.LocalDurableExecutionService
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,7 +16,7 @@ class BatchTest {
     @Test
     fun parallelRunsEveryBranchAndReplaysWithoutRunning() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val runs = mutableListOf<String>()
             var result: BatchResult<String>? = null
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
@@ -59,7 +60,7 @@ class BatchTest {
     @Test
     fun waitingBranchDoesNotHoldUpTheOthers() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             var runs = 0
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context
@@ -91,7 +92,7 @@ class BatchTest {
     @Test
     fun minSuccessfulCompletesWithoutTheRemainingBranches() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             var result: BatchResult<String>? = null
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 result =
@@ -126,7 +127,7 @@ class BatchTest {
     @Test
     fun failureToleranceStopsTheBatch() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val output =
                 service.invoke(string, string) { _, context ->
                     val result =
@@ -144,7 +145,7 @@ class BatchTest {
     @Test
     fun mapRunsTheBlockForEachItem() =
         runTest {
-            val service = FakeDurableExecutionService()
+            val service = LocalDurableExecutionService()
             val output =
                 service.invoke(string, string) { _, context ->
                     context

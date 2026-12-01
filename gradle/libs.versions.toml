@@ -14,6 +14,8 @@ kotlinx-serialization = "1.13.0"
 
 aws-sdk-kotlin = "1.9.49"
 
+aws-lambda-kotlin = "3.0.0"
+
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
@@ -24,6 +26,8 @@ maven-publish = { id = "com.vanniktech.maven.publish", version.ref = "maven-publ
 
 [libraries]
 aws-lambda = { group = "aws.sdk.kotlin", name = "lambda", version.ref = "aws-sdk-kotlin" }
+
+aws-lambda-kotlin-coroutines = { group = "io.skrastrek", name = "aws-lambda-kotlin-coroutines", version.ref = "aws-lambda-kotlin" }
 
 kotlincrypto-sha2 = { group = "org.kotlincrypto.hash", name = "sha2", version.ref = "kotlincrypto-hash" }
 

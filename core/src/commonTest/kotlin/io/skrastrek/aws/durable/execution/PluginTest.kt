@@ -53,13 +53,13 @@ private class Faulty : DurableExecutionPlugin {
 
 class PluginTest {
     @Test
-    fun readsIsoTimestampsFromTheEventAndEpochSecondsFromTheApi() {
+    fun readsIsoTimestampsFromTheEvent() {
         val event = """{"Id":"a","Type":"WAIT","Status":"STARTED","StartTimestamp":"2026-11-30T10:00:00.5Z"}"""
-        val api = """{"Id":"a","Type":"WAIT","Status":"STARTED","StartTimestamp":1796032800.5}"""
-        val expected = kotlin.time.Instant.parse("2026-11-30T10:00:00.5Z")
 
-        assertEquals(expected, kotlinx.serialization.json.Json.decodeFromString(Operation.serializer(), event).startTimestamp)
-        assertEquals(expected, wireJson.decodeFromString(Operation.serializer(), api).startTimestamp)
+        assertEquals(
+            kotlin.time.Instant.parse("2026-11-30T10:00:00.5Z"),
+            kotlinx.serialization.json.Json.decodeFromString(Operation.serializer(), event).startTimestamp,
+        )
     }
 
     private val string = jsonSerdes<String?>()
@@ -218,7 +218,7 @@ class PluginTest {
                         durableExecutionArn: String,
                         checkpointToken: String,
                         updates: List<OperationUpdate>,
-                    ): CheckpointDurableExecutionResponse = throw DurableExecutionClientException(500, "unavailable")
+                    ): CheckpointDurableExecutionResponse = throw IllegalStateException("unavailable")
                 }
 
             val failure =
@@ -231,7 +231,7 @@ class PluginTest {
                     }
                 }.exceptionOrNull()
 
-            assertEquals(DurableExecutionClientException::class, failure!!::class)
+            assertEquals(IllegalStateException::class, failure!!::class)
             assertEquals(listOf("invocation-start first=true updated=[]", "invocation-end first=true RETRYING"), recorder.lines)
         }
 }

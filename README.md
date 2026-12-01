@@ -1,5 +1,5 @@
 # aws-durable-execution-sdk-kotlin
-Kotlin Multiplatform SDK for [AWS Lambda durable functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html). Targets: `jvm`, `js` (Node.js), `linuxX64`, `linuxArm64`, `macosArm64`.
+Kotlin Multiplatform SDK for [AWS Lambda durable functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html). Targets: `jvm`, `linuxX64`, `linuxArm64`, `macosArm64`.
 
 A durable function checkpoints each operation through the Lambda durable execution API. When the function is invoked again (after a wait, a retry delay or a callback), the SDK replays the checkpointed results instead of running the operations again.
 
@@ -45,9 +45,9 @@ val output: DurableExecutionInvocationOutput =
 
 A result or error too large for Lambda's 6 MB response is checkpointed on the execution instead, and the response carries none.
 
-`LambdaDurableExecutionClient.fromEnvironment()` signs requests with the execution role's credentials from the Lambda environment. Set `AWS_ENDPOINT_URL_LAMBDA` to use another endpoint. The function's role needs `lambda:CheckpointDurableExecution` and `lambda:GetDurableExecutionState`.
+`LambdaDurableExecutionClient.fromEnvironment()` calls the Lambda API through the [AWS SDK for Kotlin](https://github.com/awslabs/aws-sdk-kotlin) in the function's region, with the default credential chain. Set `AWS_ENDPOINT_URL_LAMBDA` to use another endpoint, or pass your own `LambdaClient` to `LambdaDurableExecutionClient`. On Kotlin/Native it uses the same HTTP and TLS stack as the function's other AWS SDK clients, so the two link into one binary. The function's role needs `lambda:CheckpointDurableExecution` and `lambda:GetDurableExecutionState`.
 
-With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the Node.js, JVM and Kotlin/Native runtimes.
+With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the JVM and Kotlin/Native runtimes.
 
 ## Testing
 

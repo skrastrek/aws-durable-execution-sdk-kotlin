@@ -1,17 +1,11 @@
 package io.skrastrek.aws.durable.execution
 
-import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.PrimitiveKind
-import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
-import kotlin.math.roundToLong
 import kotlin.time.Instant
 
-// Wire format of the Lambda durable execution API (2025-12-01), field names as in the Lambda service model.
+// The invocation event and response of a durable function, field names as in the Lambda service model. The update-side
+// types are built by the SDK and handed to the client, so they carry no wire format of their own.
 
 /** The event Lambda sends to a durable function. */
 @Serializable
@@ -53,23 +47,9 @@ data class Operation(
     @SerialName("StepDetails") val stepDetails: StepDetails? = null,
     @SerialName("CallbackDetails") val callbackDetails: CallbackDetails? = null,
     @SerialName("ChainedInvokeDetails") val chainedInvokeDetails: ChainedInvokeDetails? = null,
-    // ISO-8601 strings on the invocation event (the default Instant serializer); the API client's Json reads its
-    // epoch seconds with EpochSecondsInstantSerializer.
-    @Contextual @SerialName("StartTimestamp") val startTimestamp: Instant? = null,
-    @Contextual @SerialName("EndTimestamp") val endTimestamp: Instant? = null,
+    @SerialName("StartTimestamp") val startTimestamp: Instant? = null,
+    @SerialName("EndTimestamp") val endTimestamp: Instant? = null,
 )
-
-/** Timestamps as the Lambda API sends them: epoch seconds, with a fractional part. */
-internal object EpochSecondsInstantSerializer : KSerializer<Instant> {
-    override val descriptor = PrimitiveSerialDescriptor("EpochSecondsInstant", PrimitiveKind.DOUBLE)
-
-    override fun serialize(
-        encoder: Encoder,
-        value: Instant,
-    ) = encoder.encodeDouble(value.toEpochMilliseconds() / 1000.0)
-
-    override fun deserialize(decoder: Decoder): Instant = Instant.fromEpochMilliseconds((decoder.decodeDouble() * 1000).roundToLong())
-}
 
 @Serializable
 enum class OperationType { EXECUTION, CONTEXT, STEP, WAIT, CALLBACK, CHAINED_INVOKE }
@@ -129,61 +109,47 @@ data class ErrorObject(
     @SerialName("StackTrace") val stackTrace: List<String>? = null,
 )
 
-@Serializable
 data class OperationUpdate(
-    @SerialName("Id") val id: String,
-    @SerialName("ParentId") val parentId: String? = null,
-    @SerialName("Name") val name: String? = null,
-    @SerialName("Type") val type: OperationType,
-    @SerialName("SubType") val subType: String? = null,
-    @SerialName("Action") val action: OperationAction,
-    @SerialName("Payload") val payload: String? = null,
-    @SerialName("Error") val error: ErrorObject? = null,
-    @SerialName("ContextOptions") val contextOptions: ContextOptions? = null,
-    @SerialName("StepOptions") val stepOptions: StepOptions? = null,
-    @SerialName("WaitOptions") val waitOptions: WaitOptions? = null,
-    @SerialName("CallbackOptions") val callbackOptions: CallbackOptions? = null,
-    @SerialName("ChainedInvokeOptions") val chainedInvokeOptions: ChainedInvokeOptions? = null,
+    val id: String,
+    val parentId: String? = null,
+    val name: String? = null,
+    val type: OperationType,
+    val subType: String? = null,
+    val action: OperationAction,
+    val payload: String? = null,
+    val error: ErrorObject? = null,
+    val contextOptions: ContextOptions? = null,
+    val stepOptions: StepOptions? = null,
+    val waitOptions: WaitOptions? = null,
+    val callbackOptions: CallbackOptions? = null,
+    val chainedInvokeOptions: ChainedInvokeOptions? = null,
 )
 
-@Serializable
 enum class OperationAction { START, SUCCEED, FAIL, RETRY, CANCEL }
 
-@Serializable
 data class ContextOptions(
-    @SerialName("ReplayChildren") val replayChildren: Boolean,
+    val replayChildren: Boolean,
 )
 
-@Serializable
 data class StepOptions(
-    @SerialName("NextAttemptDelaySeconds") val nextAttemptDelaySeconds: Int,
+    val nextAttemptDelaySeconds: Int,
 )
 
-@Serializable
 data class WaitOptions(
-    @SerialName("WaitSeconds") val waitSeconds: Int,
+    val waitSeconds: Int,
 )
 
-@Serializable
 data class CallbackOptions(
-    @SerialName("TimeoutSeconds") val timeoutSeconds: Int? = null,
-    @SerialName("HeartbeatTimeoutSeconds") val heartbeatTimeoutSeconds: Int? = null,
+    val timeoutSeconds: Int? = null,
+    val heartbeatTimeoutSeconds: Int? = null,
 )
 
-@Serializable
 data class ChainedInvokeOptions(
-    @SerialName("FunctionName") val functionName: String,
-    @SerialName("TenantId") val tenantId: String? = null,
+    val functionName: String,
+    val tenantId: String? = null,
 )
 
-@Serializable
-data class CheckpointDurableExecutionRequest(
-    @SerialName("CheckpointToken") val checkpointToken: String,
-    @SerialName("Updates") val updates: List<OperationUpdate>,
-)
-
-@Serializable
 data class CheckpointDurableExecutionResponse(
-    @SerialName("CheckpointToken") val checkpointToken: String? = null,
-    @SerialName("NewExecutionState") val newExecutionState: ExecutionState = ExecutionState(),
+    val checkpointToken: String? = null,
+    val newExecutionState: ExecutionState = ExecutionState(),
 )

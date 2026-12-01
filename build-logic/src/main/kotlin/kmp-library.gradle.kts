@@ -33,11 +33,6 @@ kotlin {
     linuxArm64()
     macosArm64()
 
-    // For the managed Node.js Lambda runtimes.
-    js {
-        nodejs()
-    }
-
     compilerOptions {
         freeCompilerArgs.add("-Xexpect-actual-classes")
     }

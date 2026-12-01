@@ -243,7 +243,16 @@ class DurableContext internal constructor(
 
         // Replay the items the batch completed with; their checkpoints hold the results.
         if (summary != null) {
-            val all = summary.statuses.mapIndexed { i, status -> if (status == BatchItemStatus.STARTED) BatchItem(i, status) else run(i) }
+            val all =
+                summary.statuses.mapIndexed { i, status ->
+                    if (status == BatchItemStatus.STARTED) {
+                        // Cut off when the batch completed: never run again.
+                        execution.skipChildren(slots[i].id)
+                        BatchItem(i, status)
+                    } else {
+                        run(i)
+                    }
+                }
             return BatchResult(all, summary.completionReason)
         }
 
@@ -301,9 +310,19 @@ class DurableContext internal constructor(
         // A result too large to checkpoint is rebuilt by running the child again over its checkpointed operations.
         val rebuild = op?.status == SUCCEEDED && op.contextDetails?.replayChildren == true
         when {
-            op?.status == SUCCEEDED && !rebuild -> return serdes.deserialize(op.contextDetails?.result)
-            op?.status == FAILED -> throw exception(op.contextDetails?.error)
-            op == null -> slot.checkpoint(START)
+            op?.status == SUCCEEDED && !rebuild -> {
+                execution.skipChildren(slot.id)
+                return serdes.deserialize(op.contextDetails?.result)
+            }
+
+            op?.status == FAILED -> {
+                execution.skipChildren(slot.id)
+                throw exception(op.contextDetails?.error)
+            }
+
+            op == null -> {
+                slot.checkpoint(START)
+            }
         }
         val result =
             catching {
@@ -352,6 +371,7 @@ class DurableContext internal constructor(
             )
         }
         if (op == null || !op.status.isTerminal) execution.replaying = false
+        execution.reach(id)
         return Slot(id, op, name, type, subType)
     }
 

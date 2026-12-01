@@ -32,7 +32,7 @@ Each operation takes a `Serdes` for its result; the overloads without one use ko
 
 Operations must start in the same order on every invocation, and code that is not deterministic (time, randomness, I/O) belongs in a `step`. Starting a different operation at a position that already has a checkpoint fails the execution with `NonDeterministicExecutionException`.
 
-`context.logger` drops records while replaying, unless the execution runs with `logDuringReplay = true`. Each record carries the execution ARN, the Lambda request id and, inside a step, the step's id, name and attempt. By default it is written to stdout as one JSON object per line, from which Lambda's JSON log format reads `level` and `timestamp`. Pass a `DurableLogSink` to `runDurableExecution(..., logSink = ...)` to send records to your own logging.
+`context.logger` drops records while replaying, unless the execution runs with `logDuringReplay = true`. Replay ends once the handler has reached every operation checkpointed in earlier invocations, or a new one; `context.isReplaying` says which. Each record carries the execution ARN, the Lambda request id and, inside a step, the step's id, name and attempt. By default it is written to stdout as one JSON object per line, from which Lambda's JSON log format reads `level` and `timestamp`. Pass a `DurableLogSink` to `runDurableExecution(..., logSink = ...)` to send records to your own logging.
 
 `context.requestId` is the Lambda request id of the current invocation.
 

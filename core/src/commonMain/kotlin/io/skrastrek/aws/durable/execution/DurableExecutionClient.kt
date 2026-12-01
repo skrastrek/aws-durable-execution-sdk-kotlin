@@ -3,6 +3,8 @@ package io.skrastrek.aws.durable.execution
 import aws.sdk.kotlin.services.lambda.LambdaClient
 import aws.sdk.kotlin.services.lambda.checkpointDurableExecution
 import aws.sdk.kotlin.services.lambda.getDurableExecutionState
+import aws.smithy.kotlin.runtime.ServiceException
+import aws.smithy.kotlin.runtime.http.response.HttpResponse
 import aws.smithy.kotlin.runtime.net.url.Url
 
 /** The Lambda durable execution control-plane calls the SDK makes while running an execution. */
@@ -33,10 +35,12 @@ class LambdaDurableExecutionClient(
         updates: List<OperationUpdate>,
     ): CheckpointDurableExecutionResponse {
         val response =
-            lambda.checkpointDurableExecution {
-                this.durableExecutionArn = durableExecutionArn
-                this.checkpointToken = checkpointToken
-                this.updates = updates.map { it.toAws() }
+            classified {
+                lambda.checkpointDurableExecution {
+                    this.durableExecutionArn = durableExecutionArn
+                    this.checkpointToken = checkpointToken
+                    this.updates = updates.map { it.toAws() }
+                }
             }
         return CheckpointDurableExecutionResponse(
             response.checkpointToken,
@@ -50,13 +54,29 @@ class LambdaDurableExecutionClient(
         marker: String,
     ): ExecutionState {
         val response =
-            lambda.getDurableExecutionState {
-                this.durableExecutionArn = durableExecutionArn
-                this.checkpointToken = checkpointToken
-                this.marker = marker
+            classified {
+                lambda.getDurableExecutionState {
+                    this.durableExecutionArn = durableExecutionArn
+                    this.checkpointToken = checkpointToken
+                    this.marker = marker
+                }
             }
         return ExecutionState(response.operations.map { it.toModel() }, response.nextMarker)
     }
+
+    private inline fun <T> classified(call: () -> T): T =
+        try {
+            call()
+        } catch (e: ServiceException) {
+            val metadata = e.sdkErrorMetadata
+            val status = (metadata.protocolResponse as? HttpResponse)?.status?.value
+            throw DurableApiException(
+                metadata.errorCode,
+                metadata.errorMessage ?: e.message,
+                isRetryableDurableApiError(metadata.errorCode, status, metadata.errorMessage ?: e.message),
+                e,
+            )
+        }
 
     companion object {
         /** The function's region and, when set, `AWS_ENDPOINT_URL_LAMBDA`; credentials come from the default chain. */

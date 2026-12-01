@@ -21,7 +21,8 @@ import kotlin.coroutines.CoroutineContext
  *
  * A result or error too large for the Lambda response is checkpointed on the EXECUTION operation instead.
  *
- * Exceptions from the checkpoint API are thrown, so Lambda retries the invocation.
+ * A retryable failure of the durable execution API is thrown, so Lambda retries the invocation; a [DurableApiException]
+ * that is not retryable fails the execution instead.
  */
 suspend fun <I, O> runDurableExecution(
     input: DurableExecutionInvocationInput,
@@ -35,7 +36,12 @@ suspend fun <I, O> runDurableExecution(
     handler: suspend (input: I, context: DurableContext) -> O,
 ): DurableExecutionInvocationOutput {
     val execution = Execution(input.durableExecutionArn, input.checkpointToken, client, logDuringReplay, plugins, requestId)
-    execution.load(input.initialExecutionState)
+    try {
+        execution.load(input.initialExecutionState)
+    } catch (e: DurableApiException) {
+        if (e.retryable) throw e
+        return DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = e.toApiErrorObject())
+    }
     val isFirstInvocation = !execution.replaying
     execution.startInvocation(isFirstInvocation, input.updatedOperationIds.toSet())
     val (output, response) =
@@ -43,6 +49,12 @@ suspend fun <I, O> runDurableExecution(
             val output = runHandler(execution, inputSerdes, outputSerdes, handler)
             output to execution.toResponse(output)
         }.getOrElse {
+            if (it is DurableApiException && !it.retryable) {
+                // A new invocation would fail the same way, e.g. a step result over the checkpoint size limit.
+                val failed = DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = it.toApiErrorObject())
+                execution.endInvocation(isFirstInvocation, InvocationEndStatus.FAILED, failed.error)
+                return failed
+            }
             execution.endInvocation(isFirstInvocation, InvocationEndStatus.RETRYING, it.toErrorObject())
             throw it
         }
@@ -70,6 +82,8 @@ private suspend fun <I, O> runHandler(
             execution.termination.onAwait { it }
         }.also { user.cancel() }
     }
+
+private fun DurableApiException.toApiErrorObject() = ErrorObject(errorType = errorCode ?: "DurableApiException", errorMessage = message)
 
 /** [output] as Lambda can return it: an outcome too large for the response is checkpointed instead. */
 private suspend fun Execution.toResponse(output: DurableExecutionInvocationOutput): DurableExecutionInvocationOutput {

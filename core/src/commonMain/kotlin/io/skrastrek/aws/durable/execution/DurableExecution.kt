@@ -30,12 +30,11 @@ suspend fun <I, O> runDurableExecution(
     outputSerdes: Serdes<O>,
     logDuringReplay: Boolean = false,
     plugins: List<DurableExecutionPlugin> = emptyList(),
-    /** The Lambda request id, passed on to [plugins], [DurableContext.requestId] and every log record. */
+    /** The Lambda request id, passed on to [plugins], [DurableContext.requestId] and every log event. */
     requestId: String? = null,
-    logSink: DurableLogSink = DurableLogSink.Stdout,
     handler: suspend (input: I, context: DurableContext) -> O,
 ): DurableExecutionInvocationOutput {
-    val execution = Execution(input.durableExecutionArn, input.checkpointToken, client, logDuringReplay, plugins, requestId, logSink)
+    val execution = Execution(input.durableExecutionArn, input.checkpointToken, client, logDuringReplay, plugins, requestId)
     execution.load(input.initialExecutionState)
     val isFirstInvocation = !execution.replaying
     execution.startInvocation(isFirstInvocation, input.updatedOperationIds.toSet())
@@ -107,7 +106,6 @@ internal class Execution(
     val logDuringReplay: Boolean,
     private val plugins: List<DurableExecutionPlugin>,
     val requestId: String?,
-    val logSink: DurableLogSink,
 ) {
     val operations = mutableMapOf<String, Operation>()
 

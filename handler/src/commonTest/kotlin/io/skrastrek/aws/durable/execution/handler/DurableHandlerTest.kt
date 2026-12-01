@@ -3,8 +3,6 @@ package io.skrastrek.aws.durable.execution.handler
 import io.skrastrek.aws.durable.execution.CheckpointDurableExecutionResponse
 import io.skrastrek.aws.durable.execution.DurableContext
 import io.skrastrek.aws.durable.execution.DurableExecutionClient
-import io.skrastrek.aws.durable.execution.DurableLogRecord
-import io.skrastrek.aws.durable.execution.DurableLogSink
 import io.skrastrek.aws.durable.execution.ExecutionState
 import io.skrastrek.aws.durable.execution.OperationAction
 import io.skrastrek.aws.durable.execution.OperationUpdate
@@ -39,18 +37,17 @@ private class RecordingClient : DurableExecutionClient {
 }
 
 private class Greeter : DurableHandler<String, String> {
-    val records = mutableListOf<DurableLogRecord>()
+    var requestId: String? = null
 
     override val inputSerdes = jsonSerdes<String>()
     override val outputSerdes = jsonSerdes<String>()
     override val durableExecutionClient = RecordingClient()
-    override val logSink = DurableLogSink { records += it }
 
     override suspend fun handle(
         input: String,
         context: DurableContext,
     ): String {
-        context.logger.info("greeting $input as ${context.requestId}")
+        requestId = context.requestId
         return context.step("greet") { "Hello, $input!" }
     }
 }
@@ -86,14 +83,12 @@ class DurableHandlerTest {
         }
 
     @Test
-    fun passesTheRequestIdAndTheLogSinkToTheExecution() =
+    fun passesTheRequestIdToTheExecution() =
         runTest {
             val greeter = Greeter()
 
             greeter.handle(Buffer().apply { writeString(event) }, Buffer(), Invocation)
 
-            val record = greeter.records.single()
-            assertEquals("greeting World as request-1", record.message)
-            assertEquals("request-1", record.requestId)
+            assertEquals("request-1", greeter.requestId)
         }
 }

@@ -9,6 +9,7 @@ kotlin {
             api(libs.kotlinx.serialization.json)
             api(libs.aws.lambda)
             implementation(libs.kotlincrypto.sha2)
+            implementation(libs.kotlin.logging)
         }
         commonTest.dependencies {
             implementation(project(":testing"))

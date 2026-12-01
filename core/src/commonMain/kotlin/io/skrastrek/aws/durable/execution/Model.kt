@@ -57,7 +57,9 @@ data class Operation(
 )
 
 // Lambda sends an operation's timestamps as epoch milliseconds, not the ISO string Instant's default serializer reads.
-private typealias EpochMillis = @Serializable(with = EpochMillisSerializer::class) Instant
+private typealias EpochMillis =
+    @Serializable(with = EpochMillisSerializer::class)
+    Instant
 
 private object EpochMillisSerializer : KSerializer<Instant> {
     override val descriptor = PrimitiveSerialDescriptor("io.skrastrek.aws.durable.execution.EpochMillis", PrimitiveKind.LONG)

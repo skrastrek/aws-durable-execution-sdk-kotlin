@@ -54,6 +54,7 @@ data class Operation(
     @SerialName("ChainedInvokeDetails") val chainedInvokeDetails: ChainedInvokeDetails? = null,
     @SerialName("StartTimestamp") val startTimestamp: EpochMillis? = null,
     @SerialName("EndTimestamp") val endTimestamp: EpochMillis? = null,
+    @SerialName("WaitDetails") val waitDetails: WaitDetails? = null,
 )
 
 // Lambda sends an operation's timestamps as epoch milliseconds, not the ISO string Instant's default serializer reads.
@@ -107,6 +108,14 @@ data class StepDetails(
     @SerialName("Attempt") val attempt: Int? = null,
     @SerialName("Result") val result: String? = null,
     @SerialName("Error") val error: ErrorObject? = null,
+    /** When a step waiting to retry is due again. */
+    @SerialName("NextAttemptTimestamp") val nextAttemptTimestamp: EpochMillis? = null,
+)
+
+@Serializable
+data class WaitDetails(
+    /** When the wait is due to end. */
+    @SerialName("ScheduledEndTimestamp") val scheduledEndTimestamp: EpochMillis? = null,
 )
 
 @Serializable

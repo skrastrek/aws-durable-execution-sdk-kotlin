@@ -18,6 +18,8 @@ aws-sdk-kotlin = "1.9.49"
 
 aws-lambda-kotlin = "3.0.0"
 
+slf4j = "2.0.20"
+
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
@@ -40,3 +42,4 @@ kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 
+slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j" }

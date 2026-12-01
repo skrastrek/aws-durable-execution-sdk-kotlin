@@ -196,6 +196,10 @@ class DurableContext internal constructor(
     /**
      * Runs [branches] concurrently, each in its own child context, until they complete or [completion] is met.
      * A branch that has to wait does not hold up the others; the batch waits once none of them can progress.
+     *
+     * [maxConcurrency] limits how many branches run at once within an invocation. A branch that has to wait gives up
+     * its slot, so it does not limit operations in flight: with `maxConcurrency = 5`, 500 branches that each start a
+     * chained invoke or callback all start it in the first invocation.
      */
     suspend fun <T> parallel(
         name: String? = null,

@@ -24,7 +24,7 @@ suspend fun handle(order: Order, context: DurableContext): Receipt {
 | `createCallback` / `DurableCallback.await` | Creates a callback an external system completes with `SendDurableExecutionCallbackSuccess`/`Failure`. |
 | `waitForCallback` | Creates a callback, hands its id to a submitter in a step, and waits for the result. |
 | `invoke` | Invokes another Lambda function and waits for its result. |
-| `parallel` | Runs branches concurrently, each in its own child context, and returns a `BatchResult` with each branch's result or error. `maxConcurrency` limits how many run at once; `CompletionConfig` stops the batch early after enough successes or too many failures. A branch that waits does not hold up the others. |
+| `parallel` | Runs branches concurrently, each in its own child context, and returns a `BatchResult` with each branch's result or error. `maxConcurrency` limits how many run at once within an invocation; `CompletionConfig` stops the batch early after enough successes or too many failures. A branch that waits does not hold up the others, and gives up its slot: `maxConcurrency` does not limit chained invokes or callbacks in flight. |
 | `map` | Runs a block for each item of a list, the way `parallel` runs branches. |
 | `waitForCondition` | Runs a check on a state until a `WaitStrategy` returns no delay, waiting between checks without running the function. |
 
@@ -40,7 +40,7 @@ A failure is checkpointed as an `ErrorObject` with the exception's simple class 
 
 ## Running
 
-`runDurableExecution` handles one invocation: it takes the event Lambda sends and returns the response Lambda expects.
+`runDurableExecution` handles one invocation: it takes the event Lambda sends and returns the response Lambda expects. Call it from a single-threaded context such as `runBlocking`, since `parallel` and `map` branches share the execution's state without locks; `DurableHandler` does.
 
 ```kotlin
 val output: DurableExecutionInvocationOutput =

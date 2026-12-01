@@ -66,13 +66,14 @@ internal fun AwsOperation.toModel(): Operation =
         chainedInvokeDetails = chainedInvokeDetails?.toModel(),
         startTimestamp = startTimestamp.toModel(),
         endTimestamp = endTimestamp?.toModel(),
+        waitDetails = waitDetails?.let { WaitDetails(it.scheduledEndTimestamp?.toModel()) },
     )
 
 private fun AwsExecutionDetails.toModel() = ExecutionDetails(inputPayload)
 
 private fun AwsContextDetails.toModel() = ContextDetails(replayChildren, result, error?.toModel())
 
-private fun AwsStepDetails.toModel() = StepDetails(attempt, result, error?.toModel())
+private fun AwsStepDetails.toModel() = StepDetails(attempt, result, error?.toModel(), nextAttemptTimestamp?.toModel())
 
 private fun AwsCallbackDetails.toModel() = CallbackDetails(callbackId, result, error?.toModel())
 

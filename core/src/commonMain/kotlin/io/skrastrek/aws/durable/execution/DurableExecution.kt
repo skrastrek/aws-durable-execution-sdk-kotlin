@@ -23,6 +23,9 @@ import kotlin.coroutines.CoroutineContext
  *
  * A result or error too large for the Lambda response is checkpointed on the EXECUTION operation instead.
  *
+ * Call it from a single-threaded context, such as the runtime's `runBlocking`: `parallel` and `map` branches share the
+ * execution's state without locks. `DurableHandler` runs it that way.
+ *
  * A retryable failure of the durable execution API is thrown, so Lambda retries the invocation; a [DurableApiException]
  * that is not retryable fails the execution instead.
  */

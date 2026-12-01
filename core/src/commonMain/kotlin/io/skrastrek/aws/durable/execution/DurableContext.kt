@@ -39,8 +39,11 @@ class DurableContext internal constructor(
     /** True while the handler is re-running operations completed in earlier invocations. */
     val isReplaying: Boolean get() = execution.replaying
 
+    /** The Lambda request id of the current invocation, when the runtime passed one. */
+    val requestId: String? get() = execution.requestId
+
     /** Drops records while replaying, unless the execution runs with `logDuringReplay`. */
-    val logger = DurableLogger { execution.replaying && !execution.logDuringReplay }
+    val logger = DurableLogger(execution, operationId = parentId, operationName = null, attempt = null)
 
     /** Runs [block] once and checkpoints its result, retrying failures as [retryStrategy] decides. */
     suspend fun <T> step(
@@ -327,7 +330,10 @@ class DurableContext internal constructor(
         slot: Slot,
         attempt: Int,
         block: suspend StepScope.() -> T,
-    ): T = execution.userFunction(slot.id, attempt, isReplayingChildren = false) { StepScope(attempt, logger).block() }
+    ): T =
+        execution.userFunction(slot.id, attempt, isReplayingChildren = false) {
+            StepScope(attempt, DurableLogger(execution, slot.id, slot.name, attempt)).block()
+        }
 
     /** The next operation, with its checkpoint from an earlier invocation if there is one. */
     private suspend fun next(
@@ -414,23 +420,6 @@ class DurableCallback<T> internal constructor(
 ) {
     /** The callback's result; suspends the execution until the external system completes it. */
     suspend fun await(): T = result()
-}
-
-class DurableLogger internal constructor(
-    private val suppressed: () -> Boolean,
-) {
-    fun info(message: String) = log("INFO", message)
-
-    fun warn(message: String) = log("WARN", message)
-
-    fun error(message: String) = log("ERROR", message)
-
-    private fun log(
-        level: String,
-        message: String,
-    ) {
-        if (!suppressed()) println("[$level] $message")
-    }
 }
 
 @OptIn(ExperimentalStdlibApi::class)

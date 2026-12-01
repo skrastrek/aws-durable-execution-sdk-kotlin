@@ -12,5 +12,6 @@ rootProject.name = "aws-durable-execution-sdk-kotlin"
 
 include(
     "core",
+    "handler",
     "testing",
 )

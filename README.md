@@ -49,7 +49,21 @@ A result or error too large for Lambda's 6 MB response is checkpointed on the ex
 
 `LambdaDurableExecutionClient.fromEnvironment()` calls the Lambda API through the [AWS SDK for Kotlin](https://github.com/awslabs/aws-sdk-kotlin) in the function's region, with the default credential chain. Set `AWS_ENDPOINT_URL_LAMBDA` to use another endpoint, or pass your own `LambdaClient` to `LambdaDurableExecutionClient`. On Kotlin/Native it uses the same HTTP and TLS stack as the function's other AWS SDK clients, so the two link into one binary. The function's role needs `lambda:CheckpointDurableExecution` and `lambda:GetDurableExecutionState`.
 
-With [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin), its `durable` module provides `DurableHandler`, which runs on the JVM and Kotlin/Native runtimes.
+### `DurableHandler`
+
+`io.skrastrek:aws-durable-execution-sdk-kotlin-handler` runs a durable function as an [aws-lambda-kotlin](https://github.com/skrastrek/aws-lambda-kotlin) handler, on the JVM and Kotlin/Native runtimes. It calls `runDurableExecution` with the invocation's request id.
+
+```kotlin
+object Greeter : DurableHandler<String, String> {
+    override val inputSerdes = jsonSerdes<String>()
+    override val outputSerdes = jsonSerdes<String>()
+
+    override suspend fun handle(input: String, context: DurableContext): String =
+        context.step("greet") { "Hello, $input!" }
+}
+```
+
+Override `durableExecutionClient`, `logDuringReplay`, `plugins` or `logSink` to change what `runDurableExecution` gets; each defaults as it does there, the client to `LambdaDurableExecutionClient.fromEnvironment()`.
 
 ## Testing
 

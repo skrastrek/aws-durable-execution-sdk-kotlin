@@ -111,8 +111,11 @@ internal class Execution(
 ) {
     val operations = mutableMapOf<String, Operation>()
 
-    /** True until the handler reaches an operation that has not completed in an earlier invocation. */
+    /** True until the handler has reached every operation checkpointed before this invocation, or a new one. */
     var replaying = false
+
+    /** Operations checkpointed before this invocation that the handler has not reached yet. */
+    private val unreached = mutableSetOf<String>()
 
     /** Completes when the invocation has to end before the handler returns. */
     val termination = CompletableDeferred<DurableExecutionInvocationOutput>()
@@ -122,7 +125,28 @@ internal class Execution(
 
     suspend fun load(state: ExecutionState) {
         merge(state)
-        replaying = operations.values.any { it.type != OperationType.EXECUTION }
+        operations.values.filter { it.type != OperationType.EXECUTION }.mapTo(unreached) { it.id }
+        replaying = unreached.isNotEmpty()
+    }
+
+    /** The handler reached operation [id]. */
+    fun reach(id: String) {
+        unreached -= id
+        if (unreached.isEmpty()) replaying = false
+    }
+
+    /** A completed child context returned its checkpoint, so the handler will not reach the operations inside [id]. */
+    fun skipChildren(id: String) {
+        unreached.removeAll { descendsFrom(it, id) }
+        if (unreached.isEmpty()) replaying = false
+    }
+
+    private tailrec fun descendsFrom(
+        id: String,
+        ancestor: String,
+    ): Boolean {
+        val parent = operations[id]?.parentId ?: return false
+        return parent == ancestor || descendsFrom(parent, ancestor)
     }
 
     /** Persists [update] and returns the operation as the service now records it. */

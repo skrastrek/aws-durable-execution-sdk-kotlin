@@ -55,7 +55,7 @@ class DurableContext internal constructor(
         semantics: StepSemantics = StepSemantics.AT_LEAST_ONCE_PER_RETRY,
         block: suspend StepScope.() -> T,
     ): T {
-        val slot = next(OperationType.STEP, name, "Step")
+        val slot = next(OperationType.STEP, name, OperationSubType.STEP)
         slot.op?.takeIf { it.status == SUCCEEDED }?.let { return serdes.deserialize(it.stepDetails?.result) }
         val attempt = slot.stepAttempt()
         val outcome =
@@ -86,7 +86,7 @@ class DurableContext internal constructor(
         duration: Duration,
         name: String? = null,
     ) {
-        val slot = next(OperationType.WAIT, name, "Wait")
+        val slot = next(OperationType.WAIT, name, OperationSubType.WAIT)
         if (slot.op?.status == SUCCEEDED) return
         if (slot.op == null) slot.checkpoint(START) { copy(waitOptions = WaitOptions(duration.toCheckpointSeconds())) }
         execution.suspendExecution()
@@ -97,7 +97,7 @@ class DurableContext internal constructor(
         name: String? = null,
         serdes: Serdes<T>,
         block: suspend DurableContext.() -> T,
-    ): T = childContext(next(OperationType.CONTEXT, name, "RunInChildContext"), serdes, ::ChildContextException, block)
+    ): T = childContext(next(OperationType.CONTEXT, name, OperationSubType.RUN_IN_CHILD_CONTEXT), serdes, ::ChildContextException, block)
 
     /** Creates a callback an external system completes through `SendDurableExecutionCallbackSuccess`/`Failure`. */
     suspend fun <T> createCallback(
@@ -106,7 +106,7 @@ class DurableContext internal constructor(
         timeout: Duration? = null,
         heartbeatTimeout: Duration? = null,
     ): DurableCallback<T> {
-        val slot = next(OperationType.CALLBACK, name, "Callback")
+        val slot = next(OperationType.CALLBACK, name, OperationSubType.CALLBACK)
         val op =
             slot.op ?: slot.checkpoint(START) {
                 copy(callbackOptions = CallbackOptions(timeout?.toCheckpointSeconds(), heartbeatTimeout?.toCheckpointSeconds()))
@@ -131,7 +131,7 @@ class DurableContext internal constructor(
         retryStrategy: RetryStrategy = RetryStrategy.Default,
         submitter: suspend StepScope.(callbackId: String) -> Unit,
     ): T =
-        childContext(next(OperationType.CONTEXT, name, "WaitForCallback"), serdes, { CallbackException(it, null) }) {
+        childContext(next(OperationType.CONTEXT, name, OperationSubType.WAIT_FOR_CALLBACK), serdes, { CallbackException(it, null) }) {
             val callback = createCallback(serdes = serdes, timeout = timeout, heartbeatTimeout = heartbeatTimeout)
             step(serdes = JsonSerdes(Unit.serializer()), retryStrategy = retryStrategy) { submitter(callback.callbackId) }
             callback.await()
@@ -148,7 +148,7 @@ class DurableContext internal constructor(
         waitStrategy: WaitStrategy<S>,
         check: suspend StepScope.(state: S) -> S,
     ): S {
-        val slot = next(OperationType.STEP, name, "WaitForCondition")
+        val slot = next(OperationType.STEP, name, OperationSubType.WAIT_FOR_CONDITION)
         slot.op?.takeIf { it.status == SUCCEEDED }?.let { return serdes.deserialize(it.stepDetails?.result) }
         val attempt = slot.stepAttempt()
         // Earlier checks checkpoint their state as the step's result.
@@ -210,7 +210,8 @@ class DurableContext internal constructor(
         maxConcurrency: Int? = null,
         completion: CompletionConfig = CompletionConfig(),
         branchName: ((index: Int) -> String?)? = null,
-    ): BatchResult<T> = batch(name, "Parallel", "ParallelBranch", branches, branchName, serdes, maxConcurrency, completion)
+    ): BatchResult<T> =
+        batch(name, OperationSubType.PARALLEL, OperationSubType.PARALLEL_BRANCH, branches, branchName, serdes, maxConcurrency, completion)
 
     /**
      * Runs [block] for each of [items] concurrently, each in its own child context, as [parallel] runs branches.
@@ -227,13 +228,13 @@ class DurableContext internal constructor(
     ): BatchResult<O> {
         val iterations = items.mapIndexed<I, suspend DurableContext.() -> O> { i, item -> { block(item, i) } }
         val names = itemName?.let { named -> { i: Int -> named(items[i], i) } }
-        return batch(name, "Map", "MapIteration", iterations, names, serdes, maxConcurrency, completion)
+        return batch(name, OperationSubType.MAP, OperationSubType.MAP_ITERATION, iterations, names, serdes, maxConcurrency, completion)
     }
 
     private suspend fun <T> batch(
         name: String?,
-        subType: String,
-        itemSubType: String,
+        subType: OperationSubType,
+        itemSubType: OperationSubType,
         items: List<suspend DurableContext.() -> T>,
         itemName: ((index: Int) -> String?)?,
         serdes: Serdes<T>,
@@ -381,7 +382,7 @@ class DurableContext internal constructor(
     private suspend fun next(
         type: OperationType,
         name: String?,
-        subType: String?,
+        subType: OperationSubType?,
     ): Slot {
         // A handler that caught its own cancellation must not start, or checkpoint, another operation.
         currentCoroutineContext().ensureActive()
@@ -406,7 +407,7 @@ class DurableContext internal constructor(
         val op: Operation?,
         val name: String?,
         val type: OperationType,
-        val subType: String?,
+        val subType: OperationSubType?,
     ) {
         /** Checkpoints [action] on this operation; [options] adds the action's type-specific options. */
         suspend fun checkpoint(
@@ -414,7 +415,7 @@ class DurableContext internal constructor(
             payload: String? = null,
             error: ErrorObject? = null,
             options: OperationUpdate.() -> OperationUpdate = { this },
-        ) = execution.checkpoint(OperationUpdate(id, parentId, name, type, subType, action, payload, error).options())
+        ) = execution.checkpoint(OperationUpdate(id, parentId, name, type, subType?.wire, action, payload, error).options())
 
         /**
          * The step attempt to run next, for a step that has not succeeded. A step an earlier invocation failed

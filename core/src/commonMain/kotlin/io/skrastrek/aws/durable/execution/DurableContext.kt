@@ -200,6 +200,8 @@ class DurableContext internal constructor(
      * [maxConcurrency] limits how many branches run at once within an invocation. A branch that has to wait gives up
      * its slot, so it does not limit operations in flight: with `maxConcurrency = 5`, 500 branches that each start a
      * chained invoke or callback all start it in the first invocation.
+     *
+     * [branchName] names each branch's child context; an unnamed one shows by its id.
      */
     suspend fun <T> parallel(
         name: String? = null,
@@ -207,19 +209,25 @@ class DurableContext internal constructor(
         serdes: Serdes<T>,
         maxConcurrency: Int? = null,
         completion: CompletionConfig = CompletionConfig(),
-    ): BatchResult<T> = batch(name, "Parallel", "ParallelBranch", branches, serdes, maxConcurrency, completion)
+        branchName: ((index: Int) -> String?)? = null,
+    ): BatchResult<T> = batch(name, "Parallel", "ParallelBranch", branches, branchName, serdes, maxConcurrency, completion)
 
-    /** Runs [block] for each of [items] concurrently, each in its own child context, as [parallel] runs branches. */
+    /**
+     * Runs [block] for each of [items] concurrently, each in its own child context, as [parallel] runs branches.
+     * [itemName] names each item's child context.
+     */
     suspend fun <I, O> map(
         name: String? = null,
         items: List<I>,
         serdes: Serdes<O>,
         maxConcurrency: Int? = null,
         completion: CompletionConfig = CompletionConfig(),
+        itemName: ((item: I, index: Int) -> String?)? = null,
         block: suspend DurableContext.(item: I, index: Int) -> O,
     ): BatchResult<O> {
         val iterations = items.mapIndexed<I, suspend DurableContext.() -> O> { i, item -> { block(item, i) } }
-        return batch(name, "Map", "MapIteration", iterations, serdes, maxConcurrency, completion)
+        val names = itemName?.let { named -> { i: Int -> named(items[i], i) } }
+        return batch(name, "Map", "MapIteration", iterations, names, serdes, maxConcurrency, completion)
     }
 
     private suspend fun <T> batch(
@@ -227,6 +235,7 @@ class DurableContext internal constructor(
         subType: String,
         itemSubType: String,
         items: List<suspend DurableContext.() -> T>,
+        itemName: ((index: Int) -> String?)?,
         serdes: Serdes<T>,
         maxConcurrency: Int?,
         completion: CompletionConfig,
@@ -237,7 +246,7 @@ class DurableContext internal constructor(
         val summary = if (op?.status == SUCCEEDED) durableJson.decodeFromString<BatchSummary>(op.contextDetails?.result!!) else null
         if (op == null) slot.checkpoint(START)
         val context = DurableContext(execution, slot.id)
-        val slots = items.map { context.next(OperationType.CONTEXT, null, itemSubType) }
+        val slots = items.indices.map { context.next(OperationType.CONTEXT, itemName?.invoke(it), itemSubType) }
 
         suspend fun run(index: Int): BatchItem<T> =
             try {

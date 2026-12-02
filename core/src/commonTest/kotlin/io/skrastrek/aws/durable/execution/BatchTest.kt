@@ -165,4 +165,26 @@ class BatchTest {
                     .distinct(),
             )
         }
+
+    @Test
+    fun namedBranchesAndItemsNameTheirChildContexts() =
+        runTest {
+            val service = LocalDurableExecutionService()
+            val output =
+                service.invoke(string, string) { _, context ->
+                    val arms =
+                        context.parallel(
+                            "arms",
+                            listOf({ step("fit") { "young" } }, { step("fit") { "old" } }),
+                            branchName = { listOf("arm:young", "arm:old")[it] },
+                        )
+                    val doubled = context.map("double", listOf(1, 2), itemName = { item, _ -> "item:$item" }) { item, _ -> item * 2 }
+                    (arms.results() + doubled.results()).joinToString()
+                }
+
+            assertEquals("\"young, old, 2, 4\"", output.result)
+            assertEquals("ParallelBranch", service.named("arm:young").subType)
+            assertEquals(service.named("arms").id, service.named("arm:old").parentId)
+            assertEquals(service.named("double").id, service.named("item:2").parentId)
+        }
 }

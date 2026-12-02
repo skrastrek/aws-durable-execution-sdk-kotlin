@@ -301,14 +301,12 @@ internal class Execution(
         var error: Throwable? = null
         try {
             return block().also { outcome = UserFunctionOutcome.SUCCEEDED }
-        } catch (e: CancellationException) {
-            if (!currentCoroutineContext().isActive) throw e
-            outcome = UserFunctionOutcome.FAILED
-            error = e
-            throw e
         } catch (e: Throwable) {
-            outcome = UserFunctionOutcome.FAILED
-            error = e
+            // A cancelled coroutine stopped the function; a CancellationException while still active failed it.
+            if (e !is CancellationException || currentCoroutineContext().isActive) {
+                outcome = UserFunctionOutcome.FAILED
+                error = e
+            }
             throw e
         } finally {
             notify { onUserFunctionEnd(UserFunctionEndInfo(info(), attempt, isReplayingChildren, outcome, error)) }

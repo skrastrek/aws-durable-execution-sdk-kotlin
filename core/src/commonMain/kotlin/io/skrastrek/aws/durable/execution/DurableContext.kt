@@ -4,13 +4,10 @@ import io.skrastrek.aws.durable.execution.OperationAction.FAIL
 import io.skrastrek.aws.durable.execution.OperationAction.RETRY
 import io.skrastrek.aws.durable.execution.OperationAction.START
 import io.skrastrek.aws.durable.execution.OperationAction.SUCCEED
-import io.skrastrek.aws.durable.execution.OperationStatus.CANCELLED
 import io.skrastrek.aws.durable.execution.OperationStatus.FAILED
 import io.skrastrek.aws.durable.execution.OperationStatus.PENDING
 import io.skrastrek.aws.durable.execution.OperationStatus.STARTED
-import io.skrastrek.aws.durable.execution.OperationStatus.STOPPED
 import io.skrastrek.aws.durable.execution.OperationStatus.SUCCEEDED
-import io.skrastrek.aws.durable.execution.OperationStatus.TIMED_OUT
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -70,10 +67,7 @@ class DurableContext internal constructor(
             outcome.getOrElse { failure ->
                 val error = failure.toErrorObject()
                 val delay = retryStrategy.delayBeforeNextAttempt(failure, attempt)
-                if (delay != null) {
-                    slot.checkpoint(RETRY, error = error) { copy(stepOptions = StepOptions(delay.toCheckpointSeconds())) }
-                    execution.suspendExecution()
-                }
+                if (delay != null) slot.retry(delay, error = error)
                 slot.checkpoint(FAIL, error = error)
                 throw StepException(error)
             }
@@ -114,9 +108,9 @@ class DurableContext internal constructor(
         val callbackId = op?.callbackDetails?.callbackId ?: error("Callback ${slot.id} has no CallbackId")
         return DurableCallback(callbackId) {
             val current = execution.operations.getValue(slot.id)
-            when (current.status) {
-                SUCCEEDED -> serdes.deserialize(current.callbackDetails?.result)
-                FAILED, TIMED_OUT, CANCELLED, STOPPED -> throw CallbackException(current.callbackDetails?.error, current.status)
+            when {
+                current.status == SUCCEEDED -> serdes.deserialize(current.callbackDetails?.result)
+                current.status.isTerminal -> throw CallbackException(current.callbackDetails?.error, current.status)
                 else -> execution.suspendExecution()
             }
         }
@@ -168,8 +162,7 @@ class DurableContext internal constructor(
             slot.checkpoint(SUCCEED, payload)
             return next
         }
-        slot.checkpoint(RETRY, payload) { copy(stepOptions = StepOptions(delay.toCheckpointSeconds())) }
-        execution.suspendExecution()
+        slot.retry(delay, payload)
     }
 
     /** Invokes another Lambda function and waits for its result. */
@@ -186,10 +179,10 @@ class DurableContext internal constructor(
             slot.op ?: slot.checkpoint(START, inputSerdes.serialize(input)) {
                 copy(chainedInvokeOptions = ChainedInvokeOptions(functionName, tenantId))
             }
-        return when (op?.status) {
-            SUCCEEDED -> outputSerdes.deserialize(op.chainedInvokeDetails?.result)
-            FAILED, TIMED_OUT, CANCELLED, STOPPED -> throw InvokeException(op.chainedInvokeDetails?.error, op.status)
-            else -> execution.suspendExecution()
+        return when {
+            op == null || !op.status.isTerminal -> execution.suspendExecution()
+            op.status == SUCCEEDED -> outputSerdes.deserialize(op.chainedInvokeDetails?.result)
+            else -> throw InvokeException(op.chainedInvokeDetails?.error, op.status)
         }
     }
 
@@ -260,12 +253,7 @@ class DurableContext internal constructor(
         // Replay the items the batch completed with; their checkpoints hold the results.
         if (summary != null) {
             if (summary.statuses.size != items.size) {
-                execution.fail(
-                    NonDeterministicExecutionException(
-                        "Non-deterministic execution at operation ${slot.id}: " +
-                            "the batch completed with ${summary.statuses.size} items, the handler now has ${items.size}",
-                    ),
-                )
+                nonDeterministic(slot.id, "the batch completed with ${summary.statuses.size} items, the handler now has ${items.size}")
             }
             val all =
                 summary.statuses.mapIndexed { i, status ->
@@ -389,17 +377,17 @@ class DurableContext internal constructor(
         val id = operationId(parentId, ++counter)
         val op = execution.operations[id]
         if (op != null && (op.type != type || op.name != name)) {
-            execution.fail(
-                NonDeterministicExecutionException(
-                    "Non-deterministic execution at operation $id: " +
-                        "checkpointed operation is ${op.type} ${op.name.quoted()}, current operation is $type ${name.quoted()}",
-                ),
-            )
+            nonDeterministic(id, "checkpointed operation is ${op.type} ${op.name.quoted()}, current operation is $type ${name.quoted()}")
         }
         if (op == null || !op.status.isTerminal) execution.replaying = false
         execution.reach(id)
         return Slot(id, op, name, type, subType)
     }
+
+    private suspend fun nonDeterministic(
+        id: String,
+        detail: String,
+    ): Nothing = execution.fail(NonDeterministicExecutionException("Non-deterministic execution at operation $id: $detail"))
 
     /** One operation of this context, and its checkpoint from an earlier invocation if there is one. */
     private inner class Slot(
@@ -416,6 +404,16 @@ class DurableContext internal constructor(
             error: ErrorObject? = null,
             options: OperationUpdate.() -> OperationUpdate = { this },
         ) = execution.checkpoint(OperationUpdate(id, parentId, name, type, subType?.wire, action, payload, error).options())
+
+        /** Checkpoints a step retry after [delay] and suspends the execution until it is due. */
+        suspend fun retry(
+            delay: Duration,
+            payload: String? = null,
+            error: ErrorObject? = null,
+        ): Nothing {
+            checkpoint(RETRY, payload, error) { copy(stepOptions = StepOptions(delay.toCheckpointSeconds())) }
+            execution.suspendExecution()
+        }
 
         /**
          * The step attempt to run next, for a step that has not succeeded. A step an earlier invocation failed

@@ -42,15 +42,17 @@ suspend inline fun <reified T> DurableContext.parallel(
     branches: List<suspend DurableContext.() -> T>,
     maxConcurrency: Int? = null,
     completion: CompletionConfig = CompletionConfig(),
-): BatchResult<T> = parallel(name, branches, jsonSerdes(), maxConcurrency, completion)
+    noinline branchName: ((index: Int) -> String?)? = null,
+): BatchResult<T> = parallel(name, branches, jsonSerdes(), maxConcurrency, completion, branchName)
 
 suspend inline fun <I, reified O> DurableContext.map(
     name: String? = null,
     items: List<I>,
     maxConcurrency: Int? = null,
     completion: CompletionConfig = CompletionConfig(),
+    noinline itemName: ((item: I, index: Int) -> String?)? = null,
     noinline block: suspend DurableContext.(item: I, index: Int) -> O,
-): BatchResult<O> = map(name, items, jsonSerdes(), maxConcurrency, completion, block)
+): BatchResult<O> = map(name, items, jsonSerdes(), maxConcurrency, completion, itemName, block)
 
 suspend inline fun <reified S> DurableContext.waitForCondition(
     name: String? = null,

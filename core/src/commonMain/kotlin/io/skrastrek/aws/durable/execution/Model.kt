@@ -76,6 +76,23 @@ private object EpochMillisSerializer : KSerializer<Instant> {
 @Serializable
 enum class OperationType { EXECUTION, CONTEXT, STEP, WAIT, CALLBACK, CHAINED_INVOKE }
 
+// Internal, and the wire field stays a String: SubType is free-form in the service's API, and an execution can hold
+// operations another SDK wrote, so a public enum would fail to decode a value this SDK does not write.
+internal enum class OperationSubType(
+    val wire: String,
+) {
+    STEP("Step"),
+    WAIT("Wait"),
+    CALLBACK("Callback"),
+    RUN_IN_CHILD_CONTEXT("RunInChildContext"),
+    WAIT_FOR_CALLBACK("WaitForCallback"),
+    WAIT_FOR_CONDITION("WaitForCondition"),
+    PARALLEL("Parallel"),
+    PARALLEL_BRANCH("ParallelBranch"),
+    MAP("Map"),
+    MAP_ITERATION("MapIteration"),
+}
+
 @Serializable
 enum class OperationStatus {
     STARTED,

@@ -1,6 +1,6 @@
 [versions]
 # Plugins
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 
 ktlint = "14.2.0"
 

@@ -34,7 +34,22 @@ Operations must start in the same order on every invocation, and code that is no
 
 A failure is checkpointed as an `ErrorObject` with the exception's simple class name, message and stack trace. A failed operation throws a `DurableOperationException` (`StepException`, `ChildContextException`, `CallbackException`, `InvokeException`) whose `error` is the error its checkpoint recorded; rethrown, it keeps that error rather than being recorded as itself. A `CancellationException` from your own code, such as a `withTimeout` inside a step, is an ordinary failure; once the execution has to wait, the SDK cancels the handler, and no operation starts after that, even if the handler catches the cancellation.
 
-`context.logger` logs through [kotlin-logging](https://github.com/oshai/kotlin-logging) under the logger name `DURABLE_LOGGER_NAME`, so your logging setup decides the format: SLF4J on the JVM, `KotlinLoggingConfiguration.direct` on Kotlin/Native. Each event carries `executionArn`, `requestId` and, inside a step, `operationId`, `operationName` and `attempt` as its payload; `warn` and `error` take an optional exception. Events are dropped while replaying, unless the execution runs with `logDuringReplay = true`. Replay ends once the handler has reached every operation checkpointed in earlier invocations, or a new one; `context.isReplaying` says which.
+`context.logger`, and `logger` inside a step, log through [kotlin-logging](https://github.com/oshai/kotlin-logging) under the logger name `DURABLE_LOGGER_NAME`, so your logging setup decides the format: SLF4J on the JVM, `KotlinLoggingConfiguration.direct` on Kotlin/Native. Each event carries `executionArn`, `requestId` and, inside a step, `operationId`, `operationName` and `attempt` as its payload. Events are dropped while replaying, unless the execution runs with `logDuringReplay = true`. Replay ends once the handler has reached every operation checkpointed in earlier invocations, or a new one; `context.isReplaying` says which.
+
+```kotlin
+context.step("charge") {
+    logger.info { "charging attempt $attempt" }              // built only when logged
+    logger.warn(e) { "card declined" }
+    logger.at(Level.INFO) { message = "charged"; payload = mapOf("orderId" to order.id) }
+}
+val log = context.logger.named("Checkout")                   // its own name, to set its level apart
+```
+
+Levels are `trace` to `error`, each taking a `String` or a lambda; `AWS_LAMBDA_LOG_LEVEL` filters them as it does any line. A payload of your own keeps its keys, except that the execution's fields win over one of the same name.
+
+Every AWS durable SDK tags its lines with `executionArn`, the field that ties a line to its execution, as in the Lambda console's execution logs. `runDurableExecution` puts the same fields into aws-lambda-kotlin's `LambdaLogContext`, so lines from your own loggers and from libraries carry them too: `executionArn` and `requestId` for the whole invocation, and `operationId`, `operationName` and `attempt` inside a step, a `waitForCondition` check or a child context, each `parallel` branch its own. Only `DurableLogger` drops lines while replaying; log elsewhere inside a `step`, which runs once.
+
+A user function's fields travel with its coroutine and are reinstalled each time it resumes, so a field you add inside one with the blocking `withLambdaLogContext(…) { }` is gone after the next suspension; use the suspending `withLambdaLogContext(context, …)` there. On Kotlin/Native that wraps the dispatcher, so inside a user function `delay` runs in real time even under `runTest`.
 
 `context.requestId` is the Lambda request id of the current invocation.
 

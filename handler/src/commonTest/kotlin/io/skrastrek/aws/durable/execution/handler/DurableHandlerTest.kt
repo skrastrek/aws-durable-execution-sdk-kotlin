@@ -10,6 +10,7 @@ import io.skrastrek.aws.durable.execution.jsonSerdes
 import io.skrastrek.aws.durable.execution.step
 import io.skrastrek.aws.lambda.kotlin.core.Context
 import io.skrastrek.aws.lambda.kotlin.core.EmptyContext
+import io.skrastrek.aws.lambda.kotlin.core.LambdaLogContext
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.Buffer
 import kotlinx.io.readString
@@ -38,6 +39,7 @@ private class RecordingClient : DurableExecutionClient {
 
 private class Greeter : DurableHandler<String, String> {
     var requestId: String? = null
+    var logContext: Map<String, String> = emptyMap()
 
     override val inputSerdes = jsonSerdes<String>()
     override val outputSerdes = jsonSerdes<String>()
@@ -48,6 +50,7 @@ private class Greeter : DurableHandler<String, String> {
         context: DurableContext,
     ): String {
         requestId = context.requestId
+        logContext = LambdaLogContext.current()
         return context.step("greet") { "Hello, $input!" }
     }
 }
@@ -90,5 +93,19 @@ class DurableHandlerTest {
             greeter.handle(Buffer().apply { writeString(event) }, Buffer(), Invocation)
 
             assertEquals("request-1", greeter.requestId)
+        }
+
+    @Test
+    fun everyLineOfTheInvocationCarriesTheExecutionArnAndNoneAfterIt() =
+        runTest {
+            val greeter = Greeter()
+
+            greeter.handle(Buffer().apply { writeString(event) }, Buffer(), Invocation)
+
+            assertEquals(
+                "arn:aws:lambda:eu-west-1:123456789012:function:greeter:1/durable-execution/e/1",
+                greeter.logContext["executionArn"],
+            )
+            assertEquals(null, LambdaLogContext.current()["executionArn"])
         }
 }

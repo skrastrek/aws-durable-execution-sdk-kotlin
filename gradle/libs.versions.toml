@@ -16,9 +16,10 @@ kotlinx-serialization = "1.13.0"
 
 aws-sdk-kotlin = "1.9.49"
 
-aws-lambda-kotlin = "5.0.0"
+aws-lambda-kotlin = "5.1.0"
 
 slf4j = "2.0.20"
+logback = "1.6.8"
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
@@ -43,3 +44,5 @@ kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 
 slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j" }
+
+logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "logback" }

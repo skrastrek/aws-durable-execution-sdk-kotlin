@@ -1,5 +1,6 @@
 package io.skrastrek.aws.durable.execution
 
+import io.skrastrek.aws.lambda.kotlin.core.withLambdaLogContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -16,6 +17,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import io.skrastrek.aws.lambda.kotlin.coroutines.withLambdaLogContext as withCarriedLogContext
 
 /**
  * Runs one invocation of a durable function: replays the checkpointed operations, runs [handler] until it
@@ -40,31 +43,35 @@ suspend fun <I, O> runDurableExecution(
     requestId: String? = null,
     handler: suspend (input: I, context: DurableContext) -> O,
 ): DurableExecutionInvocationOutput {
-    val execution = Execution(input.durableExecutionArn, input.checkpointToken, client, logDuringReplay, plugins, requestId)
-    try {
-        execution.load(input.initialExecutionState)
-    } catch (e: DurableApiException) {
-        if (e.retryable) throw e
-        return DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = e.toApiErrorObject())
-    }
-    val isFirstInvocation = !execution.replaying
-    execution.startInvocation(isFirstInvocation, input.updatedOperationIds.toSet())
-    val (output, response) =
-        catching {
-            val output = runHandler(execution, inputSerdes, outputSerdes, handler)
-            output to execution.toResponse(output)
-        }.getOrElse {
-            if (it is DurableApiException && !it.retryable) {
-                // A new invocation would fail the same way, e.g. a step result over the checkpoint size limit.
-                val failed = DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = it.toApiErrorObject())
-                execution.endInvocation(isFirstInvocation, InvocationEndStatus.FAILED, failed.error)
-                return failed
-            }
-            execution.endInvocation(isFirstInvocation, InvocationEndStatus.RETRYING, it.toErrorObject())
-            throw it
+    // The thread's context, not a coroutine-carried one: a carrier would reinstall its own snapshot on every resume
+    // and drop the fields the handler adds around its own code.
+    return withLambdaLogContext("executionArn" to input.durableExecutionArn, "requestId" to requestId) {
+        val execution = Execution(input.durableExecutionArn, input.checkpointToken, client, logDuringReplay, plugins, requestId)
+        try {
+            execution.load(input.initialExecutionState)
+        } catch (e: DurableApiException) {
+            if (e.retryable) throw e
+            return DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = e.toApiErrorObject())
         }
-    execution.endInvocation(isFirstInvocation, InvocationEndStatus.valueOf(output.status.name), output.error)
-    return response
+        val isFirstInvocation = !execution.replaying
+        execution.startInvocation(isFirstInvocation, input.updatedOperationIds.toSet())
+        val (output, response) =
+            catching {
+                val output = runHandler(execution, inputSerdes, outputSerdes, handler)
+                output to execution.toResponse(output)
+            }.getOrElse {
+                if (it is DurableApiException && !it.retryable) {
+                    // A new invocation would fail the same way, e.g. a step result over the checkpoint size limit.
+                    val failed = DurableExecutionInvocationOutput(InvocationStatus.FAILED, error = it.toApiErrorObject())
+                    execution.endInvocation(isFirstInvocation, InvocationEndStatus.FAILED, failed.error)
+                    return failed
+                }
+                execution.endInvocation(isFirstInvocation, InvocationEndStatus.RETRYING, it.toErrorObject())
+                throw it
+            }
+        execution.endInvocation(isFirstInvocation, InvocationEndStatus.valueOf(output.status.name), output.error)
+        response
+    }
 }
 
 private suspend fun <I, O> runHandler(
@@ -292,8 +299,18 @@ internal class Execution(
         operationId: String,
         attempt: Int?,
         isReplayingChildren: Boolean,
-        block: suspend () -> T,
+        userBlock: suspend () -> T,
     ): T {
+        // Carried by the coroutine, so parallel branches interleaving on one thread each keep their own step's fields.
+        val block =
+            suspend {
+                withCarriedLogContext(
+                    EmptyCoroutineContext,
+                    "operationId" to operationId,
+                    "operationName" to operations[operationId]?.name,
+                    "attempt" to attempt?.toString(),
+                ) { userBlock() }
+            }
         if (plugins.isEmpty()) return block()
         val info = { operations.getValue(operationId).toInfo(isReplay = false) }
         notify { onUserFunctionStart(UserFunctionStartInfo(info(), attempt, isReplayingChildren)) }

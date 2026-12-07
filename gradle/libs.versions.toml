@@ -16,7 +16,7 @@ kotlinx-serialization = "1.13.0"
 
 aws-sdk-kotlin = "1.9.49"
 
-aws-lambda-kotlin = "5.0.0"
+aws-lambda-kotlin = "5.1.0"
 
 slf4j = "2.0.20"
 

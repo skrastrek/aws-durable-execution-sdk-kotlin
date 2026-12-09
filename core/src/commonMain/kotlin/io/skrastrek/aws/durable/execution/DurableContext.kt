@@ -16,8 +16,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.builtins.serializer
 import org.kotlincrypto.hash.sha2.SHA256
 import kotlin.math.ceil
@@ -193,9 +191,10 @@ class DurableContext internal constructor(
      * Runs [branches] concurrently, each in its own child context, until they complete or [completion] is met.
      * A branch that has to wait does not hold up the others; the batch waits once none of them can progress.
      *
-     * [maxConcurrency] limits how many branches run at once within an invocation. A branch that has to wait gives up
-     * its slot, so it does not limit operations in flight: with `maxConcurrency = 5`, 500 branches that each start a
-     * chained invoke or callback all start it in the first invocation.
+     * [maxConcurrency] limits how many branches are in flight: started and not yet completed, across invocations. A
+     * branch that has to wait keeps its slot until it completes, so with `maxConcurrency = 5`, 500 branches that each
+     * start a chained invoke or callback start five, and the next one only when one of the five completes. Branches
+     * start in index order. A branch that never starts before [completion] is met is `SKIPPED`.
      *
      * [branchName] names each branch's child context, `branch-<index>` unless it is given.
      */
@@ -261,57 +260,89 @@ class DurableContext internal constructor(
             }
             val all =
                 summary.statuses.mapIndexed { i, status ->
-                    if (status == BatchItemStatus.STARTED) {
-                        // Cut off when the batch completed: never run again.
-                        execution.skipChildren(slots[i].id)
-                        BatchItem(i, status)
-                    } else {
-                        run(i)
+                    when (status) {
+                        BatchItemStatus.SKIPPED -> {
+                            BatchItem(i, status)
+                        }
+
+                        BatchItemStatus.STARTED -> {
+                            // Cut off when the batch completed: never run again.
+                            execution.skipChildren(slots[i].id)
+                            BatchItem(i, status)
+                        }
+
+                        else -> {
+                            run(i)
+                        }
                     }
                 }
             return BatchResult(all, summary.completionReason)
         }
 
         val done = arrayOfNulls<BatchItem<T>>(items.size)
+        // An item is in flight from its START checkpoint to its completion, so its slot outlives an invocation.
+        val started = BooleanArray(items.size) { slots[it].op != null }
         val reason =
             coroutineScope {
-                val permits = Semaphore(maxConcurrency ?: items.size.coerceAtLeast(1))
-                // null: the item has to wait for a later invocation.
-                val finished = Channel<Pair<Int, BatchItem<T>?>>(Channel.UNLIMITED)
-                items.indices.forEach { i ->
+                val limit = maxConcurrency ?: items.size.coerceAtLeast(1)
+                // null: the item has to wait for a later invocation, and keeps its slot.
+                val events = Channel<Pair<Int, BatchItem<T>?>>(Channel.UNLIMITED)
+                var inFlight = 0
+                var unreported = 0
+
+                fun launchItem(i: Int) {
+                    inFlight++
+                    unreported++
                     launch {
+                        val suspension = Suspension()
+                        val running = async(suspension) { run(i) }
                         val item =
-                            permits.withPermit {
-                                val suspension = Suspension()
-                                val running = async(suspension) { run(i) }
-                                select {
-                                    running.onAwait { it }
-                                    suspension.signal.onAwait {
-                                        running.cancel()
-                                        null
-                                    }
+                            select {
+                                running.onAwait { it }
+                                suspension.signal.onAwait {
+                                    running.cancel()
+                                    null
                                 }
                             }
-                        finished.send(i to item)
+                        events.send(i to item)
                     }
                 }
+
+                var next = 0
+
+                fun startMore() {
+                    while (inFlight < limit) {
+                        while (next < items.size && started[next]) next++
+                        if (next == items.size) return
+                        started[next] = true
+                        launchItem(next)
+                    }
+                }
+
+                items.indices.filter { started[it] }.forEach(::launchItem)
                 var reason = completion.reason(0, 0, items.size)
-                var received = 0
-                while (reason == null && received < items.size) {
-                    val (i, item) = finished.receive()
-                    received++
+                if (reason == null) startMore()
+                while (reason == null && unreported > 0) {
+                    val (i, item) = events.receive()
+                    unreported--
+                    if (item == null) continue
                     done[i] = item
+                    inFlight--
                     reason =
                         completion.reason(
                             done.count { it?.status == BatchItemStatus.SUCCEEDED },
                             done.count { it?.status == BatchItemStatus.FAILED },
                             items.size,
                         )
+                    if (reason == null) startMore()
                 }
                 coroutineContext.cancelChildren()
                 reason
             } ?: execution.suspendExecution()
-        val all = done.mapIndexed { i, item -> item ?: BatchItem(i, BatchItemStatus.STARTED) }
+        val all =
+            items.indices.map { i ->
+                done[i] ?: BatchItem(i, if (started[i]) BatchItemStatus.STARTED else BatchItemStatus.SKIPPED)
+            }
         slot.checkpoint(SUCCEED, durableJson.encodeToString(BatchSummary(all.map { it.status }, reason)))
         return BatchResult(all, reason)
     }

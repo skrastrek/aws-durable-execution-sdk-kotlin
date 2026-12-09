@@ -31,9 +31,9 @@ data class CompletionConfig(
 @Serializable
 enum class CompletionReason { ALL_COMPLETED, MIN_SUCCESSFUL_REACHED, FAILURE_TOLERANCE_EXCEEDED }
 
-/** STARTED: the batch completed before the item did. */
+/** STARTED: the item started, and the batch completed before the item did. SKIPPED: the batch completed before the item started. */
 @Serializable
-enum class BatchItemStatus { SUCCEEDED, FAILED, STARTED }
+enum class BatchItemStatus { SUCCEEDED, FAILED, STARTED, SKIPPED }
 
 data class BatchItem<T>(
     val index: Int,
@@ -50,6 +50,9 @@ data class BatchResult<T>(
     val succeeded: List<BatchItem<T>> get() = all.filter { it.status == BatchItemStatus.SUCCEEDED }
 
     val failed: List<BatchItem<T>> get() = all.filter { it.status == BatchItemStatus.FAILED }
+
+    /** The items that had not started when the batch completed. */
+    val skipped: List<BatchItem<T>> get() = all.filter { it.status == BatchItemStatus.SKIPPED }
 
     /** The results of the succeeded items. */
     @Suppress("UNCHECKED_CAST")

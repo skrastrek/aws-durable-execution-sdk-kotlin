@@ -75,7 +75,6 @@ class BatchTest {
                                 },
                                 { step("work") { "worked".also { runs++ } } },
                             ),
-                        maxConcurrency = 1,
                     ).results()
                     .joinToString()
             }
@@ -89,6 +88,107 @@ class BatchTest {
                 service.invoke(string, string, handler = handler),
             )
             assertEquals(1, runs)
+        }
+
+    @Test
+    fun waitingBranchKeepsItsSlotUntilItCompletes() =
+        runTest {
+            val service = LocalDurableExecutionService()
+            val handler: suspend (String?, DurableContext) -> String? = { _, context ->
+                context
+                    .parallel(
+                        name = "batch",
+                        branches =
+                            listOf(
+                                {
+                                    wait("pause", 5.seconds)
+                                    "waited"
+                                },
+                                { step("work") { "worked" } },
+                            ),
+                        maxConcurrency = 1,
+                    ).results()
+                    .joinToString()
+            }
+
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            assertEquals(null, service.operations.values.singleOrNull { it.name == "work" })
+            assertEquals(null, service.operations.values.singleOrNull { it.name == "branch-1" })
+
+            service.complete(service.named("pause").id, OperationStatus.SUCCEEDED)
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"waited, worked\""),
+                service.invoke(string, string, handler = handler),
+            )
+        }
+
+    @Test
+    fun maxConcurrencyBoundsItemsInFlightAcrossInvocations() =
+        runTest {
+            val service = LocalDurableExecutionService()
+            val handler: suspend (String?, DurableContext) -> String? = { _, context ->
+                context
+                    .map("dates", listOf("a", "b", "c", "d", "e"), maxConcurrency = 2) { item, _ ->
+                        wait("wait-$item", 5.seconds)
+                        item
+                    }.results()
+                    .joinToString()
+            }
+
+            fun waitsStarted() = service.operations.values.mapNotNull { it.name }.filter { it.startsWith("wait-") }.sorted()
+
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            assertEquals(listOf("wait-a", "wait-b"), waitsStarted())
+
+            service.complete(service.named("wait-b").id, OperationStatus.SUCCEEDED)
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            assertEquals(listOf("wait-a", "wait-b", "wait-c"), waitsStarted())
+
+            service.complete(service.named("wait-a").id, OperationStatus.SUCCEEDED)
+            service.complete(service.named("wait-c").id, OperationStatus.SUCCEEDED)
+            assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
+            assertEquals(listOf("wait-a", "wait-b", "wait-c", "wait-d", "wait-e"), waitsStarted())
+
+            service.complete(service.named("wait-d").id, OperationStatus.SUCCEEDED)
+            service.complete(service.named("wait-e").id, OperationStatus.SUCCEEDED)
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"a, b, c, d, e\""),
+                service.invoke(string, string, handler = handler),
+            )
+        }
+
+    @Test
+    fun itemsThatNeverStartAreLeftOutOfTheResultAndItsReplay() =
+        runTest {
+            val service = LocalDurableExecutionService()
+            var result: BatchResult<Int>? = null
+            val handler: suspend (String?, DurableContext) -> String? = { _, context ->
+                result =
+                    context.map(
+                        "first",
+                        listOf(1, 2, 3),
+                        maxConcurrency = 1,
+                        completion = CompletionConfig(minSuccessful = 1),
+                    ) { item, index -> step("value-$index") { item } }
+                result!!.results().joinToString()
+            }
+
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"1\""),
+                service.invoke(string, string, handler = handler),
+            )
+            assertEquals(listOf(0), result!!.all.map { it.index })
+            assertEquals(CompletionReason.MIN_SUCCESSFUL_REACHED, result!!.completionReason)
+            assertEquals(null, service.operations.values.singleOrNull { it.name == "item-1" })
+
+            val first = result
+            val updates = service.updates.size
+            assertEquals(
+                DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"1\""),
+                service.invoke(string, string, handler = handler),
+            )
+            assertEquals(first, result)
+            assertEquals(updates, service.updates.size)
         }
 
     @Test
@@ -143,7 +243,8 @@ class BatchTest {
                     "${result.completionReason} ${result.all.map { it.status }}"
                 }
 
-            assertEquals("\"FAILURE_TOLERANCE_EXCEEDED [FAILED, FAILED, STARTED]\"", output.result)
+            assertEquals("\"FAILURE_TOLERANCE_EXCEEDED [FAILED, FAILED]\"", output.result)
+            assertEquals(null, service.operations.values.singleOrNull { it.name == "branch-2" })
         }
 
     @Test

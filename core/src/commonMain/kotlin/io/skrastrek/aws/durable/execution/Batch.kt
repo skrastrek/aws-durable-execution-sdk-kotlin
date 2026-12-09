@@ -31,9 +31,9 @@ data class CompletionConfig(
 @Serializable
 enum class CompletionReason { ALL_COMPLETED, MIN_SUCCESSFUL_REACHED, FAILURE_TOLERANCE_EXCEEDED }
 
-/** STARTED: the item started, and the batch completed before the item did. */
+/** STARTED: the item started, and the batch completed before the item did. SKIPPED: the batch completed before the item started. */
 @Serializable
-enum class BatchItemStatus { SUCCEEDED, FAILED, STARTED }
+enum class BatchItemStatus { SUCCEEDED, FAILED, STARTED, SKIPPED }
 
 data class BatchItem<T>(
     val index: Int,
@@ -42,10 +42,7 @@ data class BatchItem<T>(
     val error: ErrorObject? = null,
 )
 
-/**
- * The outcome of each item that started, in item order; [BatchItem.index] names the item. An item that had not started
- * when the batch completed is left out. Failed items do not throw until [throwIfError].
- */
+/** The outcome of each item, in item order. Failed items do not throw until [throwIfError]. */
 data class BatchResult<T>(
     val all: List<BatchItem<T>>,
     val completionReason: CompletionReason,
@@ -53,6 +50,9 @@ data class BatchResult<T>(
     val succeeded: List<BatchItem<T>> get() = all.filter { it.status == BatchItemStatus.SUCCEEDED }
 
     val failed: List<BatchItem<T>> get() = all.filter { it.status == BatchItemStatus.FAILED }
+
+    /** The items that had not started when the batch completed. */
+    val skipped: List<BatchItem<T>> get() = all.filter { it.status == BatchItemStatus.SKIPPED }
 
     /** The results of the succeeded items. */
     @Suppress("UNCHECKED_CAST")
@@ -64,9 +64,9 @@ data class BatchResult<T>(
     }
 }
 
-/** What a batch checkpoints, a status per item, null for one that never started; results replay from the items' own checkpoints. */
+/** What a batch checkpoints; results are replayed from the items' own checkpoints. */
 @Serializable
 internal data class BatchSummary(
-    val statuses: List<BatchItemStatus?>,
+    val statuses: List<BatchItemStatus>,
     val completionReason: CompletionReason,
 )

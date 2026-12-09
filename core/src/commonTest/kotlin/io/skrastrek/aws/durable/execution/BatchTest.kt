@@ -1,6 +1,7 @@
 package io.skrastrek.aws.durable.execution
 
 import io.skrastrek.aws.durable.execution.BatchItemStatus.FAILED
+import io.skrastrek.aws.durable.execution.BatchItemStatus.SKIPPED
 import io.skrastrek.aws.durable.execution.BatchItemStatus.STARTED
 import io.skrastrek.aws.durable.execution.BatchItemStatus.SUCCEEDED
 import io.skrastrek.aws.durable.execution.InvocationStatus.PENDING
@@ -158,7 +159,7 @@ class BatchTest {
         }
 
     @Test
-    fun itemsThatNeverStartAreLeftOutOfTheResultAndItsReplay() =
+    fun itemsThatNeverStartAreSkippedInTheResultAndItsReplay() =
         runTest {
             val service = LocalDurableExecutionService()
             var result: BatchResult<Int>? = null
@@ -177,7 +178,8 @@ class BatchTest {
                 DurableExecutionInvocationOutput(InvocationStatus.SUCCEEDED, "\"1\""),
                 service.invoke(string, string, handler = handler),
             )
-            assertEquals(listOf(0), result!!.all.map { it.index })
+            assertEquals(listOf(SUCCEEDED, SKIPPED, SKIPPED), result!!.all.map { it.status })
+            assertEquals(listOf(1, 2), result!!.skipped.map { it.index })
             assertEquals(CompletionReason.MIN_SUCCESSFUL_REACHED, result!!.completionReason)
             assertEquals(null, service.operations.values.singleOrNull { it.name == "item-1" })
 
@@ -243,7 +245,7 @@ class BatchTest {
                     "${result.completionReason} ${result.all.map { it.status }}"
                 }
 
-            assertEquals("\"FAILURE_TOLERANCE_EXCEEDED [FAILED, FAILED]\"", output.result)
+            assertEquals("\"FAILURE_TOLERANCE_EXCEEDED [FAILED, FAILED, SKIPPED]\"", output.result)
             assertEquals(null, service.operations.values.singleOrNull { it.name == "branch-2" })
         }
 

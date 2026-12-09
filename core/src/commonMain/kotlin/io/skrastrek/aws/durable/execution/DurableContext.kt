@@ -194,7 +194,7 @@ class DurableContext internal constructor(
      * [maxConcurrency] limits how many branches are in flight: started and not yet completed, across invocations. A
      * branch that has to wait keeps its slot until it completes, so with `maxConcurrency = 5`, 500 branches that each
      * start a chained invoke or callback start five, and the next one only when one of the five completes. Branches
-     * start in index order. A branch that never starts before [completion] is met is left out of the result.
+     * start in index order. A branch that never starts before [completion] is met is `SKIPPED`.
      *
      * [branchName] names each branch's child context, `branch-<index>` unless it is given.
      */
@@ -259,11 +259,10 @@ class DurableContext internal constructor(
                 nonDeterministic(slot.id, "the batch completed with ${summary.statuses.size} items, the handler now has ${items.size}")
             }
             val all =
-                summary.statuses.mapIndexedNotNull { i, status ->
+                summary.statuses.mapIndexed { i, status ->
                     when (status) {
-                        // Never started before the batch completed.
-                        null -> {
-                            null
+                        BatchItemStatus.SKIPPED -> {
+                            BatchItem(i, status)
                         }
 
                         BatchItemStatus.STARTED -> {
@@ -340,9 +339,12 @@ class DurableContext internal constructor(
                 coroutineContext.cancelChildren()
                 reason
             } ?: execution.suspendExecution()
-        val statuses = items.indices.map { i -> done[i]?.status ?: BatchItemStatus.STARTED.takeIf { started[i] } }
-        slot.checkpoint(SUCCEED, durableJson.encodeToString(BatchSummary(statuses, reason)))
-        return BatchResult(items.indices.mapNotNull { i -> done[i] ?: statuses[i]?.let { BatchItem(i, it) } }, reason)
+        val all =
+            items.indices.map { i ->
+                done[i] ?: BatchItem(i, if (started[i]) BatchItemStatus.STARTED else BatchItemStatus.SKIPPED)
+            }
+        slot.checkpoint(SUCCEED, durableJson.encodeToString(BatchSummary(all.map { it.status }, reason)))
+        return BatchResult(all, reason)
     }
 
     private suspend fun <T> childContext(

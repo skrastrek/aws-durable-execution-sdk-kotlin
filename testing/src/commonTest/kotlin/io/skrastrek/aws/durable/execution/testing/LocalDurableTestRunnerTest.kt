@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalCoroutinesApi::class)
+
 package io.skrastrek.aws.durable.execution.testing
 
 import io.skrastrek.aws.durable.execution.DurableContext
@@ -6,6 +8,7 @@ import io.skrastrek.aws.durable.execution.OperationStatus
 import io.skrastrek.aws.durable.execution.OperationType
 import io.skrastrek.aws.durable.execution.WaitStrategy
 import io.skrastrek.aws.durable.execution.jsonSerdes
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test

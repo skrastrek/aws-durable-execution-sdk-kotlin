@@ -30,7 +30,7 @@ class BatchTest {
                             { step("c") { "C".also { runs += it } } },
                         ),
                     )
-                result!!.results().joinToString()
+                result.results().joinToString()
             }
 
             assertEquals(
@@ -38,8 +38,8 @@ class BatchTest {
                 service.invoke(string, string, handler = handler),
             )
             assertEquals(listOf(SUCCEEDED, FAILED, SUCCEEDED), result!!.all.map { it.status })
-            assertEquals("b failed", result!!.all[1].error?.errorMessage)
-            assertEquals(CompletionReason.ALL_COMPLETED, result!!.completionReason)
+            assertEquals("b failed", result.all[1].error?.errorMessage)
+            assertEquals(CompletionReason.ALL_COMPLETED, result.completionReason)
 
             val parallel = service.named("fan-out")
             assertEquals("Parallel", parallel.subType)
@@ -171,7 +171,7 @@ class BatchTest {
                         maxConcurrency = 1,
                         completion = CompletionConfig(minSuccessful = 1),
                     ) { item, index -> step("value-$index") { item } }
-                result!!.results().joinToString()
+                result.results().joinToString()
             }
 
             assertEquals(
@@ -179,8 +179,8 @@ class BatchTest {
                 service.invoke(string, string, handler = handler),
             )
             assertEquals(listOf(SUCCEEDED, SKIPPED, SKIPPED), result!!.all.map { it.status })
-            assertEquals(listOf(1, 2), result!!.skipped.map { it.index })
-            assertEquals(CompletionReason.MIN_SUCCESSFUL_REACHED, result!!.completionReason)
+            assertEquals(listOf(1, 2), result.skipped.map { it.index })
+            assertEquals(CompletionReason.MIN_SUCCESSFUL_REACHED, result.completionReason)
             assertEquals(null, service.operations.values.singleOrNull { it.name == "item-1" })
 
             val first = result
@@ -213,12 +213,12 @@ class BatchTest {
                         completion = CompletionConfig(minSuccessful = 1),
                     )
                 context.wait("after", 1.seconds)
-                result!!.results().joinToString()
+                result.results().joinToString()
             }
 
             assertEquals(PENDING, service.invoke(string, string, handler = handler).status)
             assertEquals(listOf(STARTED, SUCCEEDED), result!!.all.map { it.status })
-            assertEquals(CompletionReason.MIN_SUCCESSFUL_REACHED, result!!.completionReason)
+            assertEquals(CompletionReason.MIN_SUCCESSFUL_REACHED, result.completionReason)
 
             // The slow branch completing later does not change the checkpointed result.
             service.complete(service.named("slow").id, OperationStatus.SUCCEEDED)

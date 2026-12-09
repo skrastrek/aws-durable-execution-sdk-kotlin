@@ -26,10 +26,10 @@ class LocalDurableTestRunnerTest {
                 LocalDurableTestRunner(string, string) { name, context ->
                     val attempts =
                         context.step("flaky", int, { _, _ -> 5.seconds }) { if (attempt < 3) error("attempt $attempt") else attempt }
-                    context.wait(1.hours, "sleep")
+                    context.wait("sleep", 1.hours)
                     val polls =
                         context.waitForCondition("poll", 0, int, { n, _ -> if (n < 2) 1.seconds else null }) { it + 1 }
-                    val greeting = context.invoke("greeter", name, string, string)
+                    val greeting = context.invoke("greet", "greeter", name, string, string)
                     "$greeting $attempts $polls"
                 }
             runner.stubInvoke("greeter", string, string) { "Hello, $it" }
@@ -57,15 +57,15 @@ class LocalDurableTestRunnerTest {
                     val branches =
                         listOf<suspend DurableContext.() -> String>(
                             {
-                                wait(1.hours)
+                                wait("long", 1.hours)
                                 step("long", string) { "long".also { finished += "long at ${currentTime.milliseconds}" } }
                             },
                             {
-                                wait(1.seconds)
+                                wait("short", 1.seconds)
                                 step("short", string) { "short".also { finished += "short at ${currentTime.milliseconds}" } }
                             },
                         )
-                    context.parallel(branches = branches, serdes = string).results().joinToString()
+                    context.parallel("branches", branches, string).results().joinToString()
                 }
 
             val result = runner.runUntilComplete("")
@@ -77,7 +77,7 @@ class LocalDurableTestRunnerTest {
     @Test
     fun failedInvokeStubFailsTheInvoke() =
         runTest {
-            val runner = LocalDurableTestRunner(string, string) { _, context -> context.invoke("f", "x", string, string) }
+            val runner = LocalDurableTestRunner(string, string) { _, context -> context.invoke("call", "f", "x", string, string) }
             runner.stubInvoke<String, String>("f", string, string) { throw IllegalStateException("boom") }
 
             val result = runner.runUntilComplete("")
@@ -89,7 +89,7 @@ class LocalDurableTestRunnerTest {
     @Test
     fun missingInvokeStubThrows() =
         runTest {
-            val runner = LocalDurableTestRunner(string, string) { _, context -> context.invoke("f", "x", string, string) }
+            val runner = LocalDurableTestRunner(string, string) { _, context -> context.invoke("call", "f", "x", string, string) }
 
             assertFailsWith<IllegalStateException> { runner.runUntilComplete("") }
         }

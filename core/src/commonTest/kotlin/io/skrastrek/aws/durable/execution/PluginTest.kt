@@ -94,7 +94,7 @@ class PluginTest {
         runTest {
             val recorder = Recorder()
             val service = LocalDurableExecutionService()
-            val handler: suspend (String?, DurableContext) -> String? = { _, context -> context.wait(2.seconds, "pause").let { "done" } }
+            val handler: suspend (String?, DurableContext) -> String? = { _, context -> context.wait("pause", 2.seconds).let { "done" } }
 
             service.invoke(string, string, plugins = listOf(recorder), handler = handler)
             service.complete(service.named("pause").id, OperationStatus.SUCCEEDED)
@@ -161,7 +161,7 @@ class PluginTest {
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.runInChildContext("child") {
                     step("inner") { "x" }
-                    wait(1.seconds, "pause")
+                    wait("pause", 1.seconds)
                     "done"
                 }
             }

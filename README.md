@@ -6,7 +6,7 @@ A durable function checkpoints each operation through the Lambda durable executi
 ```kotlin
 suspend fun handle(order: Order, context: DurableContext): Receipt {
     val payment = context.step("charge") { payments.charge(order) }
-    context.wait(1.hours, "cooling-off")
+    context.wait("cooling-off", 1.hours)
     val approval = context.waitForCallback<Approval>("approval", timeout = 1.days) { callbackId ->
         approvals.request(order, callbackId)
     }
@@ -24,8 +24,8 @@ suspend fun handle(order: Order, context: DurableContext): Receipt {
 | `createCallback` / `DurableCallback.await` | Creates a callback an external system completes with `SendDurableExecutionCallbackSuccess`/`Failure`. |
 | `waitForCallback` | Creates a callback, hands its id to a submitter in a step, and waits for the result. |
 | `invoke` | Invokes another Lambda function and waits for its result. |
-| `parallel` | Runs branches concurrently, each in its own child context, and returns a `BatchResult` with each branch's result or error. `maxConcurrency` limits how many run at once within an invocation; `CompletionConfig` stops the batch early after enough successes or too many failures. A branch that waits does not hold up the others, and gives up its slot: `maxConcurrency` does not limit chained invokes or callbacks in flight. `branchName` names each branch's child context; an unnamed one shows by its id. |
-| `map` | Runs a block for each item of a list, the way `parallel` runs branches. `itemName` names each item's child context. |
+| `parallel` | Runs branches concurrently, each in its own child context, and returns a `BatchResult` with each branch's result or error. `maxConcurrency` limits how many run at once within an invocation; `CompletionConfig` stops the batch early after enough successes or too many failures. A branch that waits does not hold up the others, and gives up its slot: `maxConcurrency` does not limit chained invokes or callbacks in flight. `branchName` names each branch's child context, `branch-<index>` unless given. |
+| `map` | Runs a block for each item of a list, the way `parallel` runs branches. `itemName` names each item's child context, `item-<index>` unless given. |
 | `waitForCondition` | Runs a check on a state until a `WaitStrategy` returns no delay, waiting between checks without running the function. |
 
 Each operation takes a `Serdes` for its result; the overloads without one use kotlinx.serialization (`jsonSerdes<T>()`).
@@ -66,7 +66,7 @@ A result or error too large for Lambda's 6 MB response is checkpointed on the ex
 
 A failed call to the durable execution API is classified as the AWS SDKs do: throttling (429), a stale checkpoint token, 5xx and unknown errors are thrown, so Lambda retries the invocation; any other 4xx, or a KMS error, fails the execution with the service's error code, since a retry would fail the same way. A step result over the service's 1 MB limit per operation payload is such an error.
 
-An operation name is 1 to 256 printable ASCII characters, the service's limit; any other name fails the call that gives it with an `IllegalArgumentException`, rather than the checkpoint.
+Every operation takes a name, its first parameter, so the execution history and log events show what each operation is. A name is 1 to 256 printable ASCII characters, the service's limit; any other name fails the call that gives it with an `IllegalArgumentException`, rather than the checkpoint. Names need not be unique: an operation is identified by its position, and its type and name are checked against its checkpoint on replay. The operations the SDK starts itself are named too: `callback` and `submitter` inside `waitForCallback`.
 
 `LambdaDurableExecutionClient.fromEnvironment()` calls the Lambda API through the [AWS SDK for Kotlin](https://github.com/awslabs/aws-sdk-kotlin) in the function's region, with the default credential chain. Set `AWS_ENDPOINT_URL_LAMBDA` to use another endpoint, or pass your own `LambdaClient` to `LambdaDurableExecutionClient`. On Kotlin/Native it uses the same HTTP and TLS stack as the function's other AWS SDK clients, so the two link into one binary. The function's role needs `lambda:CheckpointDurableExecution` and `lambda:GetDurableExecutionState`.
 

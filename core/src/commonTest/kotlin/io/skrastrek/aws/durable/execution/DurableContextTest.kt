@@ -365,7 +365,7 @@ class DurableContextTest {
     @Test
     fun operationNameWithACharacterOutsidePrintableAsciiFailsBeforeAnyCheckpoint() =
         runTest {
-            assertRefusedName("foobär")
+            assertRefusedName("café")
         }
 
     private suspend fun assertRefusedName(name: String) {

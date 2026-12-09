@@ -46,8 +46,8 @@ class DurableContextTest {
         runTest {
             val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
-                val value = context.step { "computed" }
-                context.wait(1.minutes, "pause")
+                val value = context.step("compute") { "computed" }
+                context.wait("pause", 1.minutes)
                 value
             }
 
@@ -88,7 +88,7 @@ class DurableContextTest {
             val service = LocalDurableExecutionService()
             val output =
                 service.invoke(string, string) { _, context ->
-                    context.step<String>(retryStrategy = RetryStrategy.None) { throw TransientError("boom") }
+                    context.step<String>("fail", retryStrategy = RetryStrategy.None) { throw TransientError("boom") }
                 }
 
             assertEquals(FAILED, output.status)
@@ -107,14 +107,14 @@ class DurableContextTest {
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 val message =
                     try {
-                        context.step<String>(retryStrategy = RetryStrategy.None) {
+                        context.step<String>("fail", retryStrategy = RetryStrategy.None) {
                             runs++
                             error("no")
                         }
                     } catch (e: StepException) {
                         e.message
                     }
-                context.wait(1.seconds, "after")
+                context.wait("after", 1.seconds)
                 message
             }
 
@@ -188,7 +188,7 @@ class DurableContextTest {
                         bodyRuns++
                         step("small") { "a" }.repeat(300 * 1024)
                     }
-                context.wait(1.seconds, "after")
+                context.wait("after", 1.seconds)
                 large.length.toString()
             }
 
@@ -209,7 +209,7 @@ class DurableContextTest {
             var stepRan = false
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 if (!context.isReplaying) {
-                    context.wait(1.seconds, "identity-slot")
+                    context.wait("identity-slot", 1.seconds)
                 } else {
                     try {
                         context.step("identity-slot") { stepRan = true }
@@ -270,6 +270,8 @@ class DurableContextTest {
             assertEquals("WaitForCallback", context.subType)
             val callback = service.operations.values.single { it.type == OperationType.CALLBACK }
             assertEquals(context.id, callback.parentId)
+            assertEquals("callback", callback.name)
+            assertEquals(context.id, service.named("submitter").parentId)
             assertEquals(listOf(callback.callbackDetails!!.callbackId), submitted)
 
             service.complete(callback.id, OperationStatus.FAILED, error = ErrorObject("RejectedError", "not approved"))
@@ -288,7 +290,7 @@ class DurableContextTest {
         runTest {
             val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
-                context.invoke<String, String>("echo", "ping", name = "call", tenantId = "tenant")
+                context.invoke<String, String>("call", "echo", "ping", tenantId = "tenant")
             }
 
             assertEquals(PENDING, service.invoke(string, string, handler = handler).status)

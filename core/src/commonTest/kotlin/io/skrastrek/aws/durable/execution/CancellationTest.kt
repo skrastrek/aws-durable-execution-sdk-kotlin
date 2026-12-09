@@ -38,7 +38,7 @@ class CancellationTest {
 
             val output =
                 service.invoke(string, string) { _, context ->
-                    runCatching { context.wait(1.hours, "pause") }
+                    runCatching { context.wait("pause", 1.hours) }
                     context.step("charge", string) {
                         charged = true
                         "charged"

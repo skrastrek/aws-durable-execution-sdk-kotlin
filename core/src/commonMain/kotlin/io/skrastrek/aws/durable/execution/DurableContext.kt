@@ -46,7 +46,7 @@ class DurableContext internal constructor(
 
     /** Runs [block] once and checkpoints its result, retrying failures as [retryStrategy] decides. */
     suspend fun <T> step(
-        name: String? = null,
+        name: String,
         serdes: Serdes<T>,
         retryStrategy: RetryStrategy = RetryStrategy.Default,
         semantics: StepSemantics = StepSemantics.AT_LEAST_ONCE_PER_RETRY,
@@ -77,8 +77,8 @@ class DurableContext internal constructor(
 
     /** Suspends the execution for [duration], without running or billing the function meanwhile. */
     suspend fun wait(
+        name: String,
         duration: Duration,
-        name: String? = null,
     ) {
         val slot = next(OperationType.WAIT, name, OperationSubType.WAIT)
         if (slot.op?.status == SUCCEEDED) return
@@ -88,14 +88,14 @@ class DurableContext internal constructor(
 
     /** Runs [block] with its own operations, checkpointing only its result once it completes. */
     suspend fun <T> runInChildContext(
-        name: String? = null,
+        name: String,
         serdes: Serdes<T>,
         block: suspend DurableContext.() -> T,
     ): T = childContext(next(OperationType.CONTEXT, name, OperationSubType.RUN_IN_CHILD_CONTEXT), serdes, ::ChildContextException, block)
 
     /** Creates a callback an external system completes through `SendDurableExecutionCallbackSuccess`/`Failure`. */
     suspend fun <T> createCallback(
-        name: String? = null,
+        name: String,
         serdes: Serdes<T>,
         timeout: Duration? = null,
         heartbeatTimeout: Duration? = null,
@@ -116,9 +116,12 @@ class DurableContext internal constructor(
         }
     }
 
-    /** Creates a callback, hands its id to [submitter] in a step, and waits for its result. */
+    /**
+     * Creates a callback, hands its id to [submitter] in a step, and waits for its result. The callback and the
+     * step are named `callback` and `submitter` within the child context [name] names.
+     */
     suspend fun <T> waitForCallback(
-        name: String? = null,
+        name: String,
         serdes: Serdes<T>,
         timeout: Duration? = null,
         heartbeatTimeout: Duration? = null,
@@ -126,8 +129,8 @@ class DurableContext internal constructor(
         submitter: suspend StepScope.(callbackId: String) -> Unit,
     ): T =
         childContext(next(OperationType.CONTEXT, name, OperationSubType.WAIT_FOR_CALLBACK), serdes, { CallbackException(it, null) }) {
-            val callback = createCallback(serdes = serdes, timeout = timeout, heartbeatTimeout = heartbeatTimeout)
-            step(serdes = JsonSerdes(Unit.serializer()), retryStrategy = retryStrategy) { submitter(callback.callbackId) }
+            val callback = createCallback("callback", serdes, timeout, heartbeatTimeout)
+            step("submitter", JsonSerdes(Unit.serializer()), retryStrategy) { submitter(callback.callbackId) }
             callback.await()
         }
 
@@ -136,7 +139,7 @@ class DurableContext internal constructor(
      * the function. Each check gets the state the previous one returned, starting with [initialState].
      */
     suspend fun <S> waitForCondition(
-        name: String? = null,
+        name: String,
         initialState: S,
         serdes: Serdes<S>,
         waitStrategy: WaitStrategy<S>,
@@ -167,11 +170,11 @@ class DurableContext internal constructor(
 
     /** Invokes another Lambda function and waits for its result. */
     suspend fun <I, O> invoke(
+        name: String,
         functionName: String,
         input: I,
         inputSerdes: Serdes<I>,
         outputSerdes: Serdes<O>,
-        name: String? = null,
         tenantId: String? = null,
     ): O {
         val slot = next(OperationType.CHAINED_INVOKE, name, subType = null)
@@ -194,42 +197,43 @@ class DurableContext internal constructor(
      * its slot, so it does not limit operations in flight: with `maxConcurrency = 5`, 500 branches that each start a
      * chained invoke or callback all start it in the first invocation.
      *
-     * [branchName] names each branch's child context; an unnamed one shows by its id.
+     * [branchName] names each branch's child context, `branch-<index>` unless it is given.
      */
     suspend fun <T> parallel(
-        name: String? = null,
+        name: String,
         branches: List<suspend DurableContext.() -> T>,
         serdes: Serdes<T>,
         maxConcurrency: Int? = null,
         completion: CompletionConfig = CompletionConfig(),
-        branchName: ((index: Int) -> String?)? = null,
+        branchName: (index: Int) -> String = { "branch-$it" },
     ): BatchResult<T> =
         batch(name, OperationSubType.PARALLEL, OperationSubType.PARALLEL_BRANCH, branches, branchName, serdes, maxConcurrency, completion)
 
     /**
      * Runs [block] for each of [items] concurrently, each in its own child context, as [parallel] runs branches.
-     * [itemName] names each item's child context.
+     * [itemName] names each item's child context, `item-<index>` unless it is given.
      */
     suspend fun <I, O> map(
-        name: String? = null,
+        name: String,
         items: List<I>,
         serdes: Serdes<O>,
         maxConcurrency: Int? = null,
         completion: CompletionConfig = CompletionConfig(),
-        itemName: ((item: I, index: Int) -> String?)? = null,
+        itemName: (item: I, index: Int) -> String = { _, index -> "item-$index" },
         block: suspend DurableContext.(item: I, index: Int) -> O,
     ): BatchResult<O> {
         val iterations = items.mapIndexed<I, suspend DurableContext.() -> O> { i, item -> { block(item, i) } }
-        val names = itemName?.let { named -> { i: Int -> named(items[i], i) } }
-        return batch(name, OperationSubType.MAP, OperationSubType.MAP_ITERATION, iterations, names, serdes, maxConcurrency, completion)
+        return batch(name, OperationSubType.MAP, OperationSubType.MAP_ITERATION, iterations, { i ->
+            itemName(items[i], i)
+        }, serdes, maxConcurrency, completion)
     }
 
     private suspend fun <T> batch(
-        name: String?,
+        name: String,
         subType: OperationSubType,
         itemSubType: OperationSubType,
         items: List<suspend DurableContext.() -> T>,
-        itemName: ((index: Int) -> String?)?,
+        itemName: (index: Int) -> String,
         serdes: Serdes<T>,
         maxConcurrency: Int?,
         completion: CompletionConfig,
@@ -240,7 +244,7 @@ class DurableContext internal constructor(
         val summary = if (op?.status == SUCCEEDED) durableJson.decodeFromString<BatchSummary>(op.contextDetails?.result!!) else null
         if (op == null) slot.checkpoint(START)
         val context = DurableContext(execution, slot.id)
-        val slots = items.indices.map { context.next(OperationType.CONTEXT, itemName?.invoke(it), itemSubType) }
+        val slots = items.indices.map { context.next(OperationType.CONTEXT, itemName(it), itemSubType) }
 
         suspend fun run(index: Int): BatchItem<T> =
             try {
@@ -369,13 +373,13 @@ class DurableContext internal constructor(
     /** The next operation, with its checkpoint from an earlier invocation if there is one. */
     private suspend fun next(
         type: OperationType,
-        name: String?,
+        name: String,
         subType: OperationSubType?,
     ): Slot {
         // A handler that caught its own cancellation must not start, or checkpoint, another operation.
         currentCoroutineContext().ensureActive()
         // OperationUpdate.Name's limit: the service would reject any other name at the checkpoint, away from the call.
-        require(name == null || (name.length in 1..MAX_OPERATION_NAME_LENGTH && name.all { it in ' '..'~' })) {
+        require(name.length in 1..MAX_OPERATION_NAME_LENGTH && name.all { it in ' '..'~' }) {
             "Operation name ${name.quoted()} must be 1 to $MAX_OPERATION_NAME_LENGTH printable ASCII characters"
         }
         val id = operationId(parentId, ++counter)
@@ -397,7 +401,7 @@ class DurableContext internal constructor(
     private inner class Slot(
         val id: String,
         val op: Operation?,
-        val name: String?,
+        val name: String,
         val type: OperationType,
         val subType: OperationSubType?,
     ) {

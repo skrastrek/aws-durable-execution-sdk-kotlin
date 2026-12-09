@@ -44,6 +44,7 @@ class BatchTest {
             assertEquals("Parallel", parallel.subType)
             val branches = service.operations.values.filter { it.parentId == parallel.id }
             assertEquals(listOf("ParallelBranch"), branches.map { it.subType }.distinct())
+            assertEquals(listOf("branch-0", "branch-1", "branch-2"), branches.map { it.name })
             assertEquals(branches.map { it.id }.toSet(), listOf("a", "b", "c").map { service.named(it).parentId }.toSet())
 
             val updates = service.updates.size
@@ -65,10 +66,11 @@ class BatchTest {
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context
                     .parallel(
+                        name = "batch",
                         branches =
                             listOf(
                                 {
-                                    wait(5.seconds, "pause")
+                                    wait("pause", 5.seconds)
                                     "waited"
                                 },
                                 { step("work") { "worked".also { runs++ } } },
@@ -97,17 +99,18 @@ class BatchTest {
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 result =
                     context.parallel(
+                        name = "batch",
                         branches =
                             listOf(
                                 {
-                                    wait(5.seconds, "slow")
+                                    wait("slow", 5.seconds)
                                     "slow"
                                 },
                                 { step("fast") { "fast" } },
                             ),
                         completion = CompletionConfig(minSuccessful = 1),
                     )
-                context.wait(1.seconds, "after")
+                context.wait("after", 1.seconds)
                 result!!.results().joinToString()
             }
 
@@ -132,6 +135,7 @@ class BatchTest {
                 service.invoke(string, string) { _, context ->
                     val result =
                         context.parallel<String>(
+                            name = "batch",
                             branches = listOf({ error("x") }, { error("y") }, { "z" }),
                             maxConcurrency = 1,
                             completion = CompletionConfig(toleratedFailureCount = 1),
@@ -149,7 +153,7 @@ class BatchTest {
             val output =
                 service.invoke(string, string) { _, context ->
                     context
-                        .map("double", listOf(1, 2, 3), maxConcurrency = 2) { item, index -> step("item-$index") { item * 2 } }
+                        .map("double", listOf(1, 2, 3), maxConcurrency = 2) { item, index -> step("times-two-$index") { item * 2 } }
                         .results()
                         .joinToString()
                 }
@@ -157,13 +161,9 @@ class BatchTest {
             assertEquals("\"2, 4, 6\"", output.result)
             val map = service.named("double")
             assertEquals("Map", map.subType)
-            assertEquals(
-                listOf("MapIteration"),
-                service.operations.values
-                    .filter { it.parentId == map.id }
-                    .map { it.subType }
-                    .distinct(),
-            )
+            val iterations = service.operations.values.filter { it.parentId == map.id }
+            assertEquals(listOf("MapIteration"), iterations.map { it.subType }.distinct())
+            assertEquals(listOf("item-0", "item-1", "item-2"), iterations.map { it.name })
         }
 
     @Test

@@ -6,7 +6,7 @@ A durable function checkpoints each operation through the Lambda durable executi
 ```kotlin
 suspend fun handle(order: Order, context: DurableContext): Receipt {
     val payment = context.step("charge") { payments.charge(order) }
-    context.wait(1.hours, "cooling-off")
+    context.wait("cooling-off", 1.hours)
     val approval = context.waitForCallback<Approval>("approval", timeout = 1.days) { callbackId ->
         approvals.request(order, callbackId)
     }

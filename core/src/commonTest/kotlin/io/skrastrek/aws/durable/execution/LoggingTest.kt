@@ -89,7 +89,7 @@ class LoggingTest {
             val service = LocalDurableExecutionService()
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.logger.info("before replaying=${context.isReplaying}")
-                context.wait(1.seconds, "pause")
+                context.wait("pause", 1.seconds)
                 context.logger.info("after replaying=${context.isReplaying}")
                 "done"
             }
@@ -108,7 +108,7 @@ class LoggingTest {
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.runInChildContext("child", string) {
                     step("inner") { "x" }
-                    wait(1.seconds, "pause")
+                    wait("pause", 1.seconds)
                     "child done"
                 }
                 context.logger.info("after child")
@@ -147,7 +147,7 @@ class LoggingTest {
             var built = 0
             val handler: suspend (String?, DurableContext) -> String? = { _, context ->
                 context.logger.debug { "built ${++built}" }
-                context.wait(1.seconds, "pause")
+                context.wait("pause", 1.seconds)
                 "done"
             }
 

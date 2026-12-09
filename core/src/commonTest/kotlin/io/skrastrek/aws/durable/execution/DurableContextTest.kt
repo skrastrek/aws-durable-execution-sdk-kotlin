@@ -359,7 +359,7 @@ class DurableContextTest {
     @Test
     fun operationNameBeyondTheServiceLimitFailsBeforeAnyCheckpoint() =
         runTest {
-            for (name in listOf("", "a".repeat(257), "spillæ")) {
+            for (name in listOf("", "a".repeat(257), "café")) {
                 val service = LocalDurableExecutionService()
                 val handler: suspend (String?, DurableContext) -> String? = { _, context -> context.step(name) { "ok" } }
 

@@ -374,6 +374,10 @@ class DurableContext internal constructor(
     ): Slot {
         // A handler that caught its own cancellation must not start, or checkpoint, another operation.
         currentCoroutineContext().ensureActive()
+        // OperationUpdate.Name's limit: the service would reject any other name at the checkpoint, away from the call.
+        require(name == null || (name.length in 1..MAX_OPERATION_NAME_LENGTH && name.all { it in ' '..'~' })) {
+            "Operation name ${name.quoted()} must be 1 to $MAX_OPERATION_NAME_LENGTH printable ASCII characters"
+        }
         val id = operationId(parentId, ++counter)
         val op = execution.operations[id]
         if (op != null && (op.type != type || op.name != name)) {
@@ -440,6 +444,7 @@ class DurableContext internal constructor(
 
     private companion object {
         const val MAX_CONTEXT_RESULT_BYTES = 256 * 1024
+        const val MAX_OPERATION_NAME_LENGTH = 256
     }
 }
 

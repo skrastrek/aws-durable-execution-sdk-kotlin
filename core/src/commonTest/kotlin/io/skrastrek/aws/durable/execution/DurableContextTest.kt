@@ -345,6 +345,32 @@ class DurableContextTest {
         assertNull(delays[5])
     }
 
+    @Test
+    fun operationNameAtTheServiceLimitIsCheckpointed() =
+        runTest {
+            val service = LocalDurableExecutionService()
+            val name = "a".repeat(256)
+            val handler: suspend (String?, DurableContext) -> String? = { _, context -> context.step(name) { "ok" } }
+
+            assertEquals(SUCCEEDED, service.invoke(string, string, handler = handler).status)
+            assertEquals(name, service.updates.first().name)
+        }
+
+    @Test
+    fun operationNameBeyondTheServiceLimitFailsBeforeAnyCheckpoint() =
+        runTest {
+            for (name in listOf("", "a".repeat(257), "spillæ")) {
+                val service = LocalDurableExecutionService()
+                val handler: suspend (String?, DurableContext) -> String? = { _, context -> context.step(name) { "ok" } }
+
+                val output = service.invoke(string, string, handler = handler)
+
+                assertEquals(FAILED, output.status)
+                assertEquals("IllegalArgumentException", output.error?.errorType)
+                assertTrue(service.updates.none { it.name == name })
+            }
+        }
+
     class TransientError(
         message: String,
     ) : Exception(message)

@@ -147,8 +147,15 @@ internal class Execution(
     // Checkpoint tokens are single-use: each call must send the token the previous one returned.
     private val mutex = Mutex()
 
+    /** Pages of state this invocation has read, and checkpoints it has sent: what a failed checkpoint is told with. */
+    private var pagesRead = 0
+    private var checkpointsSent = 0
+    private var tokensKept = 0
+    private var initialState = ""
+
     suspend fun load(state: ExecutionState) {
         merge(state)
+        initialState = "$pagesRead page(s), ${operations.size} operation(s)"
         operations.values.filter { it.type != OperationType.EXECUTION }.mapTo(unreached) { it.id }
         replaying = unreached.isNotEmpty()
     }
@@ -188,8 +195,16 @@ internal class Execution(
         // Not cancellable: a request cut off after the service accepted it would leave a spent token behind.
         withContext(NonCancellable) {
             mutex.withLock {
-                val response = client.checkpoint(arn, checkpointToken, listOf(update))
-                response.checkpointToken?.let { checkpointToken = it }
+                val response =
+                    try {
+                        client.checkpoint(arn, checkpointToken, listOf(update))
+                    } catch (e: DurableApiException) {
+                        // The service names neither the update nor the state it rejected: without them a replay that
+                        // diverged from the service's record reads as a bare "Invalid checkpoint token".
+                        throw DurableApiException(e.errorCode, "${e.message} [${describe(update)}]", e.retryable, e)
+                    }
+                checkpointsSent++
+                response.checkpointToken?.let { checkpointToken = it } ?: tokensKept++
                 val changes = merge(response.newExecutionState)
                 if (plugins.isNotEmpty()) announce(update, changes)
             }
@@ -217,10 +232,18 @@ internal class Execution(
         val changes = mutableListOf<Pair<Operation?, Operation>>()
         var page = state
         while (true) {
+            pagesRead++
             page.operations.forEach { changes += operations.put(it.id, it) to it }
             val marker = page.nextMarker ?: return changes
             page = client.getExecutionState(arn, checkpointToken, marker)
         }
+    }
+
+    private fun describe(update: OperationUpdate): String {
+        val recorded = operations[update.id]?.status?.name ?: "absent"
+        return "${update.action} ${update.type} ${update.id} \"${update.name.orEmpty()}\" parent=${update.parentId ?: "root"}, " +
+            "recorded=$recorded, checkpoint ${checkpointsSent + 1} of this invocation ($tokensKept answered without a new token), " +
+            "initial state $initialState"
     }
 
     /** Calls [hook] on every plugin, ignoring what they throw. */

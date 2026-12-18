@@ -47,12 +47,29 @@ class DurableApiErrorTest {
             val output = run(DurableApiException("InvalidParameterValueException", "Step result exceeds 256KB", retryable = false))
 
             assertEquals(InvocationStatus.FAILED, output.status)
-            assertEquals(ErrorObject("InvalidParameterValueException", "Step result exceeds 256KB"), output.error)
+            assertEquals("InvalidParameterValueException", output.error?.errorType)
+            assertTrue(output.error?.errorMessage.orEmpty().startsWith("Step result exceeds 256KB ["))
         }
 
     @Test
     fun aRetryableCheckpointFailureIsThrownForLambdaToRetry() =
         runTest {
             assertFailsWith<DurableApiException> { run(DurableApiException("ServiceException", "unavailable", retryable = true)) }
+        }
+
+    @Test
+    fun aFailedCheckpointNamesTheUpdateAndTheStateItWasSentFrom() =
+        runTest {
+            val e =
+                assertFailsWith<DurableApiException> {
+                    run(DurableApiException("InvalidParameterValueException", "Invalid checkpoint token", retryable = true))
+                }
+
+            assertEquals(
+                "Invalid checkpoint token [START STEP 6b86b273ff34fce19d6b804eff5a3f57 \"big\" parent=root, recorded=absent, " +
+                    "checkpoint 1 of this invocation (0 answered without a new token), initial state 1 page(s), 1 operation(s)]",
+                e.message,
+            )
+            assertTrue(e.retryable)
         }
 }

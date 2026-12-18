@@ -123,4 +123,35 @@ class LocalDurableTestRunnerTest {
 
             assertEquals(large, runner.runUntilComplete("").result)
         }
+
+    @Test
+    fun aCompletedParallelReplaysWhenALaterCallbackWakesTheExecution() =
+        runTest {
+            val ids = mutableMapOf<String, String>()
+            val runner =
+                LocalDurableTestRunner(string, string) { _, context ->
+                    val arms =
+                        context.parallel(
+                            "arms",
+                            listOf("a", "b").map { arm ->
+                                val branch: suspend DurableContext.() -> String = {
+                                    waitForCallback("fit", string) { ids[arm] = it }
+                                }
+                                branch
+                            },
+                            string,
+                        )
+                    val evaluated = context.waitForCallback("evaluate", string) { ids["evaluate"] = it }
+                    arms.all.joinToString { it.result.orEmpty() } + " / " + evaluated
+                }
+
+            var result = runner.runUntilComplete("")
+            for (key in listOf("a", "b", "evaluate")) {
+                assertEquals(InvocationStatus.PENDING, result.status)
+                runner.service.completeCallback(ids.getValue(key), OperationStatus.SUCCEEDED, "\"$key\"")
+                result = runner.resume()
+            }
+
+            assertEquals("a, b / evaluate", result.result)
+        }
 }

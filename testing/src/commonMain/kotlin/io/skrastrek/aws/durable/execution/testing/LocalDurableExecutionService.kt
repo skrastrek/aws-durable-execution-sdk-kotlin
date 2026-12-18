@@ -51,9 +51,16 @@ class LocalDurableExecutionService(
         DurableExecutionInvocationInput(
             "arn:aws:lambda:eu-west-1:123456789012:function:f:\$LATEST/durable-execution/e/1",
             "token-$token",
-            ExecutionState(listOf(execution) + operations.values.filter { it.id != EXECUTION_ID }),
+            ExecutionState(listOf(execution) + operations.values.filter { it.id != EXECUTION_ID && !hiddenByCompletedParent(it) }),
             updatedOperationIds.toList(),
         )
+
+    /** As Lambda does: a completed context's descendants are sent only when it was checkpointed to replay its children. */
+    private tailrec fun hiddenByCompletedParent(op: Operation): Boolean {
+        val parent = operations[op.parentId ?: return false] ?: return false
+        if (parent.type == OperationType.CONTEXT && parent.status.isTerminal && parent.contextDetails?.replayChildren != true) return true
+        return hiddenByCompletedParent(parent)
+    }
 
     /** Runs one invocation of [handler] against the current state. */
     suspend fun <I, O> invoke(

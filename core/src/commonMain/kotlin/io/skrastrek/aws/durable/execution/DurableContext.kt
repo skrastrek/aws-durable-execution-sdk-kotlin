@@ -343,7 +343,11 @@ class DurableContext internal constructor(
             items.indices.map { i ->
                 done[i] ?: BatchItem(i, if (started[i]) BatchItemStatus.STARTED else BatchItemStatus.SKIPPED)
             }
-        slot.checkpoint(SUCCEED, durableJson.encodeToString(BatchSummary(all.map { it.status }, reason)))
+        // The summary holds statuses only: a replay rebuilds each result from its item's context, which Lambda leaves out
+        // of a completed context's state unless asked to replay its children.
+        slot.checkpoint(SUCCEED, durableJson.encodeToString(BatchSummary(all.map { it.status }, reason))) {
+            copy(contextOptions = ContextOptions(replayChildren = true))
+        }
         return BatchResult(all, reason)
     }
 

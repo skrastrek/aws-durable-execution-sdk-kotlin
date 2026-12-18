@@ -127,31 +127,31 @@ class LocalDurableTestRunnerTest {
     @Test
     fun aCompletedParallelReplaysWhenALaterCallbackWakesTheExecution() =
         runTest {
-            val ids = mutableMapOf<String, String>()
+            val callbackIds = mutableMapOf<String, String>()
             val runner =
                 LocalDurableTestRunner(string, string) { _, context ->
-                    val arms =
+                    val branches =
                         context.parallel(
-                            "arms",
-                            listOf("a", "b").map { arm ->
+                            "branches",
+                            listOf("first", "second").map { key ->
                                 val branch: suspend DurableContext.() -> String = {
-                                    waitForCallback("fit", string) { ids[arm] = it }
+                                    waitForCallback("callback", string) { callbackIds[key] = it }
                                 }
                                 branch
                             },
                             string,
                         )
-                    val evaluated = context.waitForCallback("evaluate", string) { ids["evaluate"] = it }
-                    arms.all.joinToString { it.result.orEmpty() } + " / " + evaluated
+                    val last = context.waitForCallback("after", string) { callbackIds["after"] = it }
+                    branches.all.joinToString { it.result.orEmpty() } + " / " + last
                 }
 
             var result = runner.runUntilComplete("")
-            for (key in listOf("a", "b", "evaluate")) {
+            for (key in listOf("first", "second", "after")) {
                 assertEquals(InvocationStatus.PENDING, result.status)
-                runner.service.completeCallback(ids.getValue(key), OperationStatus.SUCCEEDED, "\"$key\"")
+                runner.service.completeCallback(callbackIds.getValue(key), OperationStatus.SUCCEEDED, "\"$key\"")
                 result = runner.resume()
             }
 
-            assertEquals("a, b / evaluate", result.result)
+            assertEquals("first, second / after", result.result)
         }
 }

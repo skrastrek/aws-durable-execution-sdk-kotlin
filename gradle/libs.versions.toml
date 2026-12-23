@@ -14,7 +14,7 @@ kotlin-logging = "8.0.7"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
 
-aws-sdk-kotlin = "1.9.61"
+aws-sdk-kotlin = "1.9.62"
 
 aws-lambda-kotlin = "5.2.1"
 
